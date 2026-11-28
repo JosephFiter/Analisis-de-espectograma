@@ -1,10 +1,10 @@
 """
 Compara lo que detecta el programa contra lo anotado a mano en la planilla.
 
-Es la versión del programa de lo que antes era el script
-`analisis/evaluar_barrido.py`: corre el detector sobre cada audio que se pueda
-cruzar con la planilla y cuenta cuántas vocalizaciones encontró, cuántas se le
-escaparon, cuántas clasificó bien y cuántas reportó de más.
+Corre el detector sobre cada audio que se pueda cruzar con la planilla y
+cuenta cuántas vocalizaciones encontró, cuántas se le escaparon, cuántas
+clasificó bien y cuántas reportó de más. (Reemplaza al viejo script
+`analisis/evaluar_barrido.py`, que se borró.)
 
 Para qué sirve
 --------------
