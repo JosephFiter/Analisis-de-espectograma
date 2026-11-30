@@ -31,7 +31,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from core.clasificador import Resultado, clasificar
+from core.clasificador import FLAT_GOL, Resultado, clasificar
 from core.descriptores import HOP, Analizador, Descriptores
 from core.parametros import CALIBRADOS, Parametros
 
@@ -42,13 +42,18 @@ from core.parametros import CALIBRADOS, Parametros
 # Separación mínima entre dos llamadas para contarlas distintas.
 SEPARACION_MS = 15.0
 
+# Ancho de cada zona de frecuencia del umbral adaptativo. Cada zona tiene su
+# propio umbral porque el ruido no se comporta igual en todo el rango: abajo
+# de 40 kHz tiene picos mucho más altos que entre 45 y 65.
+ZONA_HZ = 5_000.0
+
 
 @dataclass
 class Vocalizacion:
     """Una vocalización encontrada y clasificada."""
     inicio_s: float
     fin_s: float
-    tipo: str                       # 'Flat', 'FM' o 'harmonic'
+    tipo: str                       # 'Flat', 'FM', 'harmonic', 'Flat Gol' o 'dudosa'
     f0_khz: float
     fmin_hz: float
     fmax_hz: float
@@ -96,6 +101,9 @@ class DetectorTipos:
     def __init__(self, par: Parametros = CALIBRADOS, bloque_s: float = 20.0):
         self.par = par
         self.bloque_s = bloque_s
+        # Los umbrales por zona de la última detección adaptativa, para poder
+        # mostrarlos o revisarlos. None si se usó el umbral fijo.
+        self.umbrales_zona: Optional[np.ndarray] = None
 
     # ── API ─────────────────────────────────────────────────────────────────
 
@@ -110,34 +118,119 @@ class DetectorTipos:
         if self.par.f0_min_hz >= sr / 2.0 or len(y) < 4096:
             return []
 
+        k = self.par.umbral_desvios
+        adaptativo = np.isfinite(k) and k > 0
+        if not adaptativo:
+            return self._barrer(y, sr, None, progress_cb, abort_cb, 0, 100)
+
+        # Umbral adaptativo por audio: una primera pasada con el umbral fijo
+        # encuentra las vocalizaciones obvias, se mide el ruido del audio sin
+        # ellas, y la segunda pasada busca con el umbral de cada zona. Ver
+        # umbral_desvios en core/parametros.py.
+        obvias = self._barrer(y, sr, None, progress_cb, abort_cb, 0, 45)
+        if abort_cb and abort_cb():
+            return []
+        self.umbrales_zona = self._umbrales_por_zona(y, sr, obvias, abort_cb)
+        if self.umbrales_zona is None:
+            return []
+        if progress_cb:
+            progress_cb(55)
+        return self._barrer(y, sr, self.umbrales_zona, progress_cb, abort_cb,
+                            55, 100)
+
+    # ── Interno ─────────────────────────────────────────────────────────────
+
+    def _bloques(self, total: int, sr: int):
+        """(inicio con solape, fin, inicio sin solape) de cada bloque."""
         bloque = max(int(self.bloque_s * sr), 1 << 16)
         # Solape para no partir al medio una llamada que caiga justo en el
         # corte; después se deduplica.
         solape = int(0.3 * sr)
-
-        encontradas: List[Vocalizacion] = []
-        pos, total = 0, len(y)
+        pos = 0
         while pos < total:
+            fin = min(pos + bloque, total)
+            yield max(0, pos - solape), fin, pos
+            pos = fin
+
+    def _barrer(self, y: np.ndarray, sr: int,
+                umbrales: Optional[np.ndarray],
+                progress_cb, abort_cb, p0: int, p1: int) -> List[Vocalizacion]:
+        """Recorre el audio por bloques con el umbral fijo (`umbrales` None)
+        o con uno por zona de frecuencia."""
+        encontradas: List[Vocalizacion] = []
+        total = len(y)
+        for ini, fin, _ in self._bloques(total, sr):
             if abort_cb and abort_cb():
                 return []
-            fin = min(pos + bloque, total)
-            ini = max(0, pos - solape)
-            encontradas.extend(self._detectar_bloque(y[ini:fin], sr, ini / float(sr)))
+            encontradas.extend(self._detectar_bloque(
+                y[ini:fin], sr, ini / float(sr), umbrales))
             if progress_cb:
-                progress_cb(min(99, int(100 * fin / total)))
-            pos = fin
+                progress_cb(min(99, p0 + int((p1 - p0) * fin / total)))
 
         encontradas = self._deduplicar(encontradas)
         encontradas.sort(key=lambda v: v.inicio_s)
         encontradas = self._fusionar(encontradas, self.par.fusion_ms)
-        if progress_cb:
+        if progress_cb and p1 >= 100:
             progress_cb(100)
         return encontradas
 
-    # ── Interno ─────────────────────────────────────────────────────────────
+    def _zonas(self, f_banda: np.ndarray) -> Tuple[np.ndarray, int]:
+        """A qué zona de ZONA_HZ pertenece cada fila de la banda, y cuántas
+        zonas hay."""
+        lo, hi = self.par.banda_f0
+        bordes = np.arange(lo, hi + ZONA_HZ, ZONA_HZ)
+        n = len(bordes) - 1
+        return np.clip(np.digitize(f_banda, bordes) - 1, 0, n - 1), n
 
-    def _detectar_bloque(self, y: np.ndarray, sr: int,
-                         t0: float) -> List[Vocalizacion]:
+    def _umbrales_por_zona(self, y: np.ndarray, sr: int,
+                           obvias: List[Vocalizacion],
+                           abort_cb=None) -> Optional[np.ndarray]:
+        """
+        El umbral de cada zona de frecuencia para este audio.
+
+        Para cada zona se toma, en cada instante, el punto más fuerte de esa
+        zona: eso es lo que el detector compara contra el umbral. Se juntan
+        todos los instantes del audio **salvo los de las vocalizaciones** (con
+        un margen a cada lado), para que la propia llamada no infle la cuenta,
+        y el umbral es la media de esos picos más `umbral_desvios` veces su
+        desviación estándar.
+        """
+        par = self.par
+        margen = 0.05
+        picos = None
+        for ini, fin, pos in self._bloques(len(y), sr):
+            if abort_cb and abort_cb():
+                return None
+            if fin - ini < 4096:
+                continue
+            an = Analizador(y[ini:fin], sr, ini / float(sr), par=par)
+            zona, n = self._zonas(an._f_banda)
+            if picos is None:
+                picos = [[] for _ in range(n)]
+            # Sin contar dos veces el solape entre bloques.
+            libre = an.t >= pos / float(sr)
+            for v in obvias:
+                libre &= ~((an.t >= v.inicio_s - margen) &
+                           (an.t <= v.fin_s + margen))
+            for k in range(n):
+                filas = zona == k
+                if filas.any() and libre.any():
+                    picos[k].append(an._r_banda[filas][:, libre].max(axis=0))
+        if picos is None:
+            return None
+
+        umbrales = np.empty(len(picos))
+        for k, partes in enumerate(picos):
+            if not partes:
+                umbrales[k] = par.snr_min_db
+                continue
+            x = np.concatenate(partes)
+            umbrales[k] = x.mean() + par.umbral_desvios * x.std()
+        return umbrales
+
+    def _detectar_bloque(self, y: np.ndarray, sr: int, t0: float,
+                         umbrales: Optional[np.ndarray] = None
+                         ) -> List[Vocalizacion]:
         if len(y) < 4096:
             return []
 
@@ -145,11 +238,21 @@ class DetectorTipos:
         an = Analizador(y, sr, t0, par=par)
         snr, f_pico, conc, broad, ruido_bajo = an.perfil()
 
+        if umbrales is None:
+            supera = snr >= par.snr_min_db
+            umbral_fila = None
+        else:
+            # Cada fila de la banda se compara contra el umbral de su zona, y
+            # en cada instante se queda la que más lo supera.
+            zona, _ = self._zonas(an._f_banda)
+            umbral_fila = umbrales[zona]
+            snr, f_pico, conc, supera, pico = self._perfil_zonas(an, umbral_fila)
+
         # El veto por ruido grave sólo se aplica a los frames cuya
         # fundamental cae cerca de ese ruido: ver ruido_bajo_f0_hz.
         veto_bajo = ((ruido_bajo > par.ruido_bajo_max) &
                      (f_pico < par.ruido_bajo_f0_hz))
-        bueno = ((snr >= par.snr_min_db) & (conc >= par.conc_min) &
+        bueno = (supera & (conc >= par.conc_min) &
                  (broad <= par.broad_max) & ~veto_bajo)
 
         dt = HOP / float(sr)
@@ -167,8 +270,12 @@ class DetectorTipos:
                 continue
             # Se mide y se clasifica con el mismo camino que usa la
             # calibración: contorno() vuelve a aislar la llamada alrededor del
-            # centro, la extiende y le busca el armónico.
-            v = self._armar(an, dt, i0, i1, float(an.t[(i0 + i1) // 2]))
+            # centro, la extiende y le busca el armónico. Con umbral por zona,
+            # el contorno se busca con el umbral de la zona donde está.
+            snr_min = (None if umbral_fila is None else
+                       float(umbral_fila[pico[i0:i1 + 1]].min()))
+            v = self._armar(an, dt, i0, i1, float(an.t[(i0 + i1) // 2]),
+                            snr_min=snr_min)
             if v is None:
                 continue
             if corto:
@@ -177,9 +284,12 @@ class DetectorTipos:
                 c = (i0 + i1) // 2
                 z = (float(snr[i0:i1 + 1].max()) - med_ruido[c]) / mad_ruido[c]
                 d = v.descriptores
+                # Sin armónico también entra si es una Flat Gol: larga y
+                # clara. Pedirle armónico dejaba afuera justo a esas.
                 if (z < par.rescate_z_min or
                         d.n_frames < par.rescate_min_frames or
-                        d.frac_armonico < par.rescate_frac_armonico):
+                        (d.frac_armonico < par.rescate_frac_armonico and
+                         v.tipo != FLAT_GOL)):
                     continue
                 v = replace(v, motivo=f'{v.motivo}; rescatada: tramo fuerte '
                                       f'corto, {z:.1f} desvíos sobre el ruido local')
@@ -293,6 +403,32 @@ class DetectorTipos:
                 yield i0, anterior
                 i0 = anterior = j
         yield i0, anterior
+
+    @staticmethod
+    def _perfil_zonas(an: Analizador, umbral_fila: np.ndarray):
+        """
+        Como Analizador.perfil(), pero eligiendo en cada instante la fila que
+        más supera el umbral de su zona en vez de la más fuerte a secas: una
+        llamada en una zona tranquila tiene que poder ganarle a un ruido algo
+        más fuerte en una zona ruidosa.
+
+        Devuelve (snr, f_pico, concentracion, supera_umbral, fila_pico).
+        """
+        R = an._r_banda
+        exceso = R - umbral_fila[:, None]
+        pico = exceso.argmax(axis=0)
+        cols = np.arange(R.shape[1])
+        snr = R[pico, cols]
+        f_pico = an._f_banda[pico]
+        supera = exceso[pico, cols] >= 0
+
+        ex = np.clip(10.0 ** (R / 10.0) - 1.0, 0.0, None)
+        total = ex.sum(axis=0)
+        cerca_i = np.clip(pico[None, :] + np.arange(-4, 5)[:, None],
+                          0, R.shape[0] - 1)
+        cerca = np.take_along_axis(ex, cerca_i, axis=0).sum(axis=0)
+        conc = np.where(total > 0, cerca / np.maximum(total, 1e-30), 0.0)
+        return snr, f_pico, conc, supera, pico
 
     @staticmethod
     def _ruido_local(snr: np.ndarray, dt: float, ventana_s: float,

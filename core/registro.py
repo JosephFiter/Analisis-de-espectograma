@@ -91,7 +91,7 @@ class Marca:
     captura: str = ''
     tipo_captura: str = ''
     fecha_hora: str = ''
-    tipo_vocalizacion: str = ''   # 'Flat', 'FM' o 'harmonic'
+    tipo_vocalizacion: str = ''   # 'Flat', 'FM', 'harmonic', 'Flat Gol' o 'dudosa'
     motivo: str = ''              # por qué el detector le puso ese tipo
 
     @property

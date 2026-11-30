@@ -26,6 +26,8 @@ COLORES_VOCALIZACION = {
     'FM':               QColor(255, 140, 40),    # naranja
     'harmonic':         QColor(150, 110, 255),   # violeta
     'complex_harmonic': QColor(230, 70, 200),    # magenta
+    'Flat Gol':         QColor(255, 225, 0),     # amarillo fuerte: la que más importa
+    'dudosa':           QColor(90, 170, 200),    # celeste apagado: para revisar
 }
 COLOR_VOCALIZACION_OTRA = QColor(180, 180, 180)  # gris, por si aparece otro tipo
 

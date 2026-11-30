@@ -179,6 +179,12 @@ class MainWindow(QMainWindow):
         self._spec_t0      = 0.0    # instante del audio en el borde izq. del espectrograma
         self._registro     = None   # RegistroVideo del video cargado
         self._val_win      = None   # ventana del informe de comparación
+        # Revisión de la comparación: el audio de la planilla que se abrió con
+        # doble clic, sus casos (para dibujar planilla y detector) y el
+        # instante al que hay que ir cuando el espectrograma esté listo.
+        self._revision       = None
+        self._pendiente_ir_a = None
+        self._ventanas_de    = None  # espectrograma que muestran las ventanas
 
         self._build_ui()
         self._status = QStatusBar()
@@ -380,7 +386,10 @@ class MainWindow(QMainWindow):
             "Se marcan con flechas rojas y van a registros/<video>auto.csv"
         )
         self._usv_btn.clicked.connect(self._run_usv_detection)
-        acciones.addWidget(self._usv_btn)
+        # Los dos detectores viejos quedan fuera de la pantalla: "Detectar
+        # vocalizaciones" los reemplaza. Sus registros guardados se siguen
+        # mostrando al abrir un video ya analizado.
+        self._usv_btn.setVisible(False)
 
         self._strong_btn = QPushButton("Detección fuertes")
         self._strong_btn.setFixedHeight(30)
@@ -392,14 +401,15 @@ class MainWindow(QMainWindow):
             "Se marcan con flechas ámbar y van a registros/<video>fuertes.csv"
         )
         self._strong_btn.clicked.connect(self._run_strong_detection)
-        acciones.addWidget(self._strong_btn)
+        self._strong_btn.setVisible(False)
 
         self._tipos_btn = QPushButton("Detectar vocalizaciones")
         self._tipos_btn.setFixedHeight(30)
         self._tipos_btn.setEnabled(False)
         self._tipos_btn.setToolTip(
             "Busca las vocalizaciones en todo el audio y clasifica cada una\n"
-            "en Flat, FM o harmonic (las que tienen doble).\n"
+            "en Flat, FM, harmonic (las que tienen doble), Flat Gol (sin\n"
+            "armónico, largas y claras) o dudosa (para revisar).\n"
             "Cada tipo se dibuja de un color; van a registros/<video>tipos.csv"
         )
         self._tipos_btn.clicked.connect(self._run_tipo_detection)
@@ -590,6 +600,7 @@ class MainWindow(QMainWindow):
             "Video (*.avi *.mp4 *.mkv *.mov *.wmv);;Todos (*)"
         )
         if path:
+            self._revision = None
             self._load_video(path)
 
     def _open_audio(self):
@@ -598,6 +609,7 @@ class MainWindow(QMainWindow):
             "Audio (*.wav *.flac *.aif *.aiff);;Todos (*)"
         )
         if path:
+            self._revision = None
             self._load_audio(path)
 
     def _load_video(self, path: str):
@@ -696,22 +708,60 @@ class MainWindow(QMainWindow):
 
     def _refresh_marks(self):
         """Vuelca las marcas actuales al preview y a las ventanas abiertas."""
-        marcas_color = [(t, self._color_for_tipo(tipo))
-                        for t, tipo in self._manual_marks]
+        if self._en_revision():
+            usv, fuertes = [], []
+            tipos, marcas_color = self._marcas_revision()
+        else:
+            usv, fuertes, tipos = (self._usv_events, self._strong_events,
+                                   self._tipo_events)
+            marcas_color = [(t, self._color_for_tipo(tipo))
+                            for t, tipo in self._manual_marks]
         self._preview.set_time_origin(self._spec_t0)
-        self._preview.set_usv_events(self._usv_events)
-        self._preview.set_strong_events(self._strong_events)
-        self._preview.set_tipo_events(self._tipo_events)
+        self._preview.set_usv_events(usv)
+        self._preview.set_strong_events(fuertes)
+        self._preview.set_tipo_events(tipos)
         self._preview.set_manual_marks(marcas_color)
         for win in (self._spec_win, self._spec_win2):
             if win is not None:
-                win.set_usv_events(self._usv_events)
-                win.set_strong_events(self._strong_events)
-                win.set_tipo_events(self._tipo_events)
+                win.set_usv_events(usv)
+                win.set_strong_events(fuertes)
+                win.set_tipo_events(tipos)
                 win.set_manual_marks(marcas_color)
+
+    def _marcas_revision(self):
+        """
+        Las marcas de la sesión que se está revisando: (detecciones, anotadas).
+
+        Las detecciones van en la fila del detector, con el color del tipo que
+        les dio; lo anotado en la planilla va en la fila de arriba, con el
+        color del tipo que dice la planilla. Así se ve de un vistazo si
+        coinciden.
+        """
+        detecciones, anotadas = [], []
+        for c in self._revision['casos']:
+            if c.tipo_planilla is not None:
+                anotadas.append((c.t_s, markers.color_vocalizacion(c.tipo_planilla)))
+            if c.tipo_detectado is not None:
+                ini = c.t_detectado if c.t_detectado is not None else c.t_s
+                detecciones.append(Vocalizacion(
+                    inicio_s=ini, fin_s=ini + (c.duracion_ms or 0.0) / 1000.0,
+                    tipo=c.tipo_detectado, f0_khz=c.f0_khz,
+                    fmin_hz=c.f0_khz * 1000.0, fmax_hz=c.f0_khz * 1000.0,
+                    snr_db=c.snr_db, motivo=c.motivo))
+        return detecciones, anotadas
 
     def _on_audio_loaded(self, engine: AudioEngine):
         self._audio_engine = engine
+        # El espectrograma calculado era del audio anterior: si se dejaba,
+        # "Abrir Ventanas" mostraba ese con el nombre del nuevo. Por lo mismo
+        # se corta el que se estuviera calculando.
+        for w in list(self._workers):
+            if isinstance(w, SpectrogramWorker):
+                w.abort()
+        self._computing = False
+        self._spec_rgba = self._spec_times = self._spec_freqs = None
+        self._spec_rgba2 = self._spec_times2 = self._spec_freqs2 = None
+        self._preview.set_loading("Audio nuevo: apretá  Ver espectrograma")
         name = os.path.basename(engine.path)
         self._aud_lbl.setText(
             f"{name}\n{engine.sr} Hz · {engine.duration:.1f} s"
@@ -823,6 +873,7 @@ class MainWindow(QMainWindow):
 
     def _on_spec1_error(self, msg: str):
         self._computing = False
+        self._pendiente_ir_a = None
         self._refresh_buttons()
         self._err("Error espectrograma 1", msg)
 
@@ -851,9 +902,11 @@ class MainWindow(QMainWindow):
             self._computing = False
             self._refresh_buttons()
             self._status.showMessage("Espectrograma listo. Podés abrir las ventanas.")
+            self._tras_espectrograma()
 
     def _on_spec2_error(self, msg: str):
         self._computing = False
+        self._pendiente_ir_a = None
         self._refresh_buttons()
         self._err("Error espectrograma 2", msg)
 
@@ -866,6 +919,7 @@ class MainWindow(QMainWindow):
         self._status.showMessage(
             "Ambos espectrogramas listos ✓  Podés abrir las ventanas."
         )
+        self._tras_espectrograma()
 
     # ── Detección USV ─────────────────────────────────────────────────────────
 
@@ -1195,7 +1249,7 @@ class MainWindow(QMainWindow):
 
     # ── Abrir ventanas duales ─────────────────────────────────────────────────
 
-    def _open_dual_windows(self):
+    def _open_dual_windows(self, *_, forzar_sin_video: bool = False):
         if self._spec_rgba is None:
             QMessageBox.information(self, "Sin espectrograma",
                                     "Primero presioná Ver espectrograma.")
@@ -1204,8 +1258,11 @@ class MainWindow(QMainWindow):
         # Sin video se abre igual, con la imagen en negro: el espectrograma
         # desplazable sirve por sí solo, y muchas grabaciones no tienen video.
         # La duración sale del audio, que es lo que hay que recorrer.
-        engine_video = self._video_engine
+        # En la revisión de la comparación se fuerza: el video cargado, si
+        # hay, es de otra grabación y no corresponde a ese audio.
+        engine_video = None if forzar_sin_video else self._video_engine
         sin_video = engine_video is None
+        self._ventanas_de = self._spec_rgba
         if sin_video:
             duracion = (self._audio_engine.duration
                         if self._audio_engine is not None else 0.0)
@@ -1540,29 +1597,88 @@ class MainWindow(QMainWindow):
         self._val_win.raise_()
         self._val_win.activateWindow()
 
-    def _ir_a_instante(self, ruta: str, t_s: float):
+    def _ir_a_instante(self, ruta: str, t_s: float, sesion: str = ''):
         """
-        Carga el audio de una fila de la comparación y deja el espectrograma
-        parado en ese instante.
+        Doble clic en una fila de la comparación: carga ese audio, calcula el
+        espectrograma con los ajustes del Paso 2, abre las ventanas y las deja
+        paradas en el instante de la vocalización.
 
-        Si ya es el audio cargado no se vuelve a leer: son archivos de decenas
-        de MB y recargarlos por cada doble clic haría la revisión insoportable.
+        Cada paso arranca cuando termina el anterior (cargar y calcular corren
+        en segundo plano), así que el instante queda pendiente hasta que el
+        espectrograma está listo. Si el audio ya está cargado y su
+        espectrograma calculado, no se repite nada: sólo se salta al instante,
+        para que recorrer una lista de vocalizaciones sea inmediato.
+
+        En las ventanas se dibuja lo de esa sesión: arriba lo que dice la
+        planilla y abajo lo que dijo el detector, cada uno con el color de su
+        tipo. Las marcas del video cargado no se muestran, porque son de otra
+        grabación.
         """
+        casos = []
+        if self._val_win is not None:
+            casos = [c for c in self._val_win._res.casos if c.sesion == sesion]
+        self._revision = {'ruta': os.path.normpath(ruta), 'casos': casos,
+                          'sesion': sesion}
+        self._pendiente_ir_a = t_s
+
         ya_cargado = (self._audio_engine is not None and
                       os.path.normpath(self._audio_engine.path) ==
                       os.path.normpath(ruta))
-        if not ya_cargado:
-            self._load_audio(ruta)
-            self._status.showMessage(
-                f"Audio cargado: {os.path.basename(ruta)} — generá el "
-                f"espectrograma para ver el instante {t_s:.2f} s")
+        if ya_cargado and self._spec_rgba is not None and not self._computing:
+            self._mostrar_pendiente()
             return
+        if ya_cargado:
+            if not self._computing:
+                self._run_spectrogram()
+            return   # el instante se muestra cuando termine el espectrograma
 
-        for win in (self._spec_win, self._spec_win2):
-            if win is not None:
-                win.receive_position(t_s + self._offset.value())
         self._status.showMessage(
-            f"{os.path.basename(ruta)} — instante {t_s:.2f} s")
+            f"Cargando {os.path.basename(ruta)} para ir a {t_s:.2f} s…")
+        # Sin diálogo modal: abrir uno a partir de un clic en la ventana de la
+        # comparación se rompe en Windows. El avance va a la barra de estado.
+        worker = AudioLoadWorker(ruta, self)
+        worker.status.connect(self._status.showMessage)
+        worker.error.connect(self._on_revision_error)
+        worker.result.connect(self._on_audio_revision)
+        self._start(worker)
+
+    def _on_audio_revision(self, engine: AudioEngine):
+        self._on_audio_loaded(engine)
+        self._run_spectrogram()
+
+    def _on_revision_error(self, msg: str):
+        self._pendiente_ir_a = None
+        self._err("Error de audio", msg)
+
+    def _tras_espectrograma(self):
+        """Si un doble clic quedó esperando el espectrograma, mostrarlo."""
+        if self._pendiente_ir_a is not None:
+            self._mostrar_pendiente()
+
+    def _en_revision(self) -> bool:
+        return (self._revision is not None and self._audio_engine is not None
+                and os.path.normpath(self._audio_engine.path) ==
+                self._revision['ruta'])
+
+    def _mostrar_pendiente(self):
+        t_s = self._pendiente_ir_a
+        self._pendiente_ir_a = None
+        if t_s is None or self._spec_rgba is None:
+            return
+        # Se reabren si no están o si muestran otro espectrograma.
+        if (self._video_win is None or self._spec_win is None or
+                self._ventanas_de is not self._spec_rgba):
+            self._open_dual_windows(forzar_sin_video=True)
+        if self._video_win is None:
+            return
+        self._refresh_marks()
+        self._video_win.ir_a(t_s + self._offset.value())
+        self._spec_win.raise_()
+        self._spec_win.activateWindow()
+        self._status.showMessage(
+            f"{os.path.basename(self._audio_engine.path)} — vocalización en "
+            f"{t_s:.2f} s. Arriba: lo que dice la planilla · abajo: lo que "
+            "dijo el detector.")
 
     def _start(self, worker):
         self._workers.append(worker)

@@ -987,6 +987,11 @@ class VideoPlayerWindow(QWidget):
         """Posición actual de reproducción en segundos."""
         return self._pos_sec
 
+    def ir_a(self, sec: float):
+        """Pausa y se para en ese instante del video; los espectrogramas lo
+        siguen."""
+        self._seek_to(sec)
+
     @property
     def current_frame(self) -> int:
         """Índice del frame que se está mostrando."""

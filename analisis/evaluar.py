@@ -19,7 +19,8 @@ from typing import Dict, List, Tuple
 import numpy as np
 import pandas as pd
 
-from core.clasificador import AGRUPAR_ARMONICAS, TIPOS, agrupar, clasificar
+from core.clasificador import (AGRUPAR_ARMONICAS, TIPOS, TIPOS_DETECTOR, agrupar,
+                               clasificar)
 from core.parametros import CALIBRADOS
 from core.descriptores import Descriptores
 
@@ -57,7 +58,7 @@ def partir(df: pd.DataFrame) -> Tuple[List[str], List[str]]:
 
 def matriz(df: pd.DataFrame) -> pd.DataFrame:
     """Matriz de confusión: filas = lo que dice la planilla, columnas = lo predicho."""
-    m = pd.DataFrame(0, index=TIPOS, columns=TIPOS + ['no hallada'], dtype=int)
+    m = pd.DataFrame(0, index=TIPOS, columns=list(TIPOS_DETECTOR) + ['no hallada'], dtype=int)
     for _, f in df.iterrows():
         r = clasificar(_a_descriptores(f)) if f.hallada else None
         m.loc[agrupar(f.tipo), r.tipo if r else 'no hallada'] += 1

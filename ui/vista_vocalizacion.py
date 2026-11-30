@@ -235,7 +235,8 @@ class VistaVocalizacion(QWidget):
 def _color_estado(estado: str) -> str:
     return {
         'correcta': '#5ac47a',
-        'tipo equivocado': '#e8a85a',
+        'tipo distinto': '#e8a85a',
+        'dudosa': '#5aaac8',
         'no encontrada': '#e07a7a',
         'falso positivo': '#b89cf0',
     }.get(estado, '#cccccc')

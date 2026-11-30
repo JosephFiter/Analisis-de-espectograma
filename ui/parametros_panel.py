@@ -19,9 +19,16 @@ from core.parametros import CALIBRADOS, Parametros
 
 # (atributo, etiqueta, mínimo, máximo, paso, decimales, sufijo, ayuda)
 _CONTROLES = [
+    ('umbral_desvios', 'Umbral: desviaciones', 0.0, 20.0, 0.5, 1, '',
+     'Umbral adaptativo: cuántas desviaciones estándar tiene que sobresalir\n'
+     'una llamada sobre el ruido de ESE audio, medido sin contar las\n'
+     'vocalizaciones y por zonas de frecuencia de 5 kHz.\n'
+     'Más bajo encuentra más llamadas, y también más ruido.\n'
+     '0 = usar el umbral fijo de "Energía mínima" (como antes).'),
     ('snr_min_db', 'Energía mínima', 5.0, 40.0, 1.0, 1, ' dB',
-     'Cuánto tiene que sobresalir la llamada sobre el ruido de fondo.\n'
-     'Bajarlo encuentra llamadas más débiles, y también más ruido.'),
+     'Umbral fijo: cuánto tiene que sobresalir la llamada sobre el ruido.\n'
+     'Con el umbral adaptativo activo, se usa sólo en la primera pasada,\n'
+     'la que encuentra las vocalizaciones obvias.'),
     ('conc_min', 'Concentración', 0.0, 1.0, 0.05, 2, '',
      'Cuán “tono puro” tiene que ser. Separa una vocalización de un golpe,\n'
      'que reparte su energía por todo el espectro.'),
@@ -44,6 +51,15 @@ _CONTROLES = [
     ('corte_recorrido_fm', 'Flat / FM', 0.1, 15.0, 0.1, 2, ' kHz',
      'Cuánto puede moverse el trazo y seguir contando como plano.\n'
      'Por encima de este valor se clasifica como FM.'),
+    ('flat_gol_min_ms', 'Flat Gol: largo', 5.0, 200.0, 5.0, 0, ' ms',
+     'Duración mínima de una Flat Gol: una Flat fuerte y larga, sin\n'
+     'armónico. En la comparación, toda Flat de la planilla que dure esto\n'
+     'o más cuenta como Flat Gol.'),
+    ('flat_gol_snr_db', 'Flat Gol: fuerza', 5.0, 60.0, 1.0, 0, ' dB',
+     'Cuánto tiene que sobresalir del ruido una Flat Gol.'),
+    ('flat_gol_max_desvio_khz', 'Flat Gol: variación', 0.1, 5.0, 0.1, 2, ' kHz',
+     'Cuánto puede moverse la frecuencia de una Flat Gol. Un poco más que\n'
+     'una Flat común, pero no tanto como una FM.'),
     ('rescate_z_min', 'Rescate: desvíos', 0.0, 50.0, 0.5, 1, '',
      'Llamadas cuyo tramo fuerte es corto: se rescatan si sobresalen esta\n'
      'cantidad de desvíos sobre el ruido del segundo que las rodea (además\n'

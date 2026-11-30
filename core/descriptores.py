@@ -60,9 +60,21 @@ class Contorno:
     f0: np.ndarray            # frecuencia de la fundamental (Hz)
     snr: np.ndarray           # dB sobre el fondo de su propia banda
     arm_db: np.ndarray        # dB sobre el fondo en 2·f0, frame por frame
+    # Nivel absoluto (sin descontar el fondo) de la fundamental y de 2·f0, en
+    # dB. Es lo que se ve en el espectrograma de la pantalla principal: sirve
+    # para comparar qué tan intenso es el trazo de abajo contra el de arriba.
+    f0_abs_db: Optional[np.ndarray] = None
+    arm_abs_db: Optional[np.ndarray] = None
+    # Primer y último instante de la llamada según el seguimiento tolerante
+    # (ver ext_hueco_ms). Si está, la duración se mide con esto.
+    span: Optional[Tuple[float, float]] = None
 
     @property
     def duracion_ms(self) -> float:
+        if self.span is not None:
+            ini = min(self.span[0], float(self.t[0]))
+            fin = max(self.span[1], float(self.t[-1]))
+            return (fin - ini) * 1000.0 + HOP / 250.0
         if len(self.t) < 2:
             return 0.0
         return float(self.t[-1] - self.t[0]) * 1000.0 + HOP / 250.0
@@ -80,6 +92,12 @@ class Descriptores:
     frac_armonico: float       # fracción de frames con energía en 2·f0
     snr_max_db: float
     n_frames: int
+    desvio_khz: float = 0.0        # desviación estándar del contorno
+    rango_khz: float = 0.0         # máximo menos mínimo del contorno
+    # Cuántos dB más intenso es el trazo de arriba (2·f0) que el de abajo
+    # (f0), mediana sobre los frames donde hay armónico. Positivo = el de
+    # arriba es más fuerte. NaN si no hay armónico que comparar.
+    arriba_menos_abajo_db: float = float('nan')
 
     @property
     def tiene_armonico(self) -> bool:
@@ -118,6 +136,9 @@ class Analizador:
 
         self.freqs = librosa.fft_frequencies(sr=sr, n_fft=N_FFT)
         self.r_db = 10.0 * np.log10(np.maximum(potencia / fondo, 1e-12))
+        # El fondo de cada frecuencia, en dB: sumado a r_db devuelve el nivel
+        # absoluto, sin guardar otra matriz del tamaño del espectrograma.
+        self.fondo_db = 10.0 * np.log10(fondo[:, 0])
         self.t = t0 + np.arange(self.r_db.shape[1]) * HOP / sr
 
         lo, hi = par.banda_f0
@@ -251,17 +272,82 @@ class Analizador:
         # El mínimo de frames se exige recién después de extender: una llamada
         # débil puede entrar con dos frames por encima del umbral alto y
         # estirarse a treinta con el bajo.
+        # La duración puede medirse con el seguimiento tolerante (ver
+        # ext_hueco_ms), pero el resto de las medidas se hace siempre sobre
+        # el trazo de siempre: estirar con baches agrega instantes débiles
+        # donde el armónico no se ve, y eso bajaba la fracción con armónico
+        # de llamadas que sí lo tienen.
+        span = None
+        if self.par.ext_hueco_ms > 0:
+            seguido, _ = self._seguir(grupo, sub, pico)
+            span = (float(self.t[cols[seguido[0]]]), float(self.t[cols[seguido[-1]]]))
         grupo = self._extender(grupo, snr, f0)
+        fila = sub[:, grupo].argmax(axis=0)
         if len(grupo) < 3:
             return None
         idx = cols[grupo]
-        f0_grupo = self._f_banda[sub[:, grupo].argmax(axis=0)]
+        f0_grupo = self._f_banda[fila]
+        arm_db, arm_abs = self._energia_armonico(idx, f0_grupo)
+        fondo_banda = self.fondo_db[self._banda]
         return Contorno(
             t=self.t[idx],
             f0=f0_grupo,
             snr=snr[grupo],
-            arm_db=self._energia_armonico(idx, f0_grupo),
+            arm_db=arm_db,
+            f0_abs_db=self._r_banda[fila, idx] + fondo_banda[fila],
+            arm_abs_db=arm_abs,
+            span=span,
         )
+
+    def _seguir(self, grupo: np.ndarray, sub: np.ndarray, pico: np.ndarray,
+                salto_max_hz: float = 4_000.0) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Estira el trazo siguiéndolo por su propia frecuencia, y tolerando
+        baches cortos. Se usa sólo para medir la duración cuando
+        `ext_hueco_ms` > 0 (ver ese parámetro en core/parametros.py); el
+        resto de las medidas sale del trazo de `_extender`.
+
+        Dos diferencias con `_extender`, las dos pensadas para llamadas
+        débiles y largas:
+
+        * En cada frame nuevo se busca la llamada cerca de la frecuencia del
+          último frame aceptado (±salto_max_hz), no en toda la banda. En un
+          frame débil el pico de la banda entera suele ser ruido en otra
+          frecuencia, y eso cortaba el trazo como si la llamada hubiera
+          saltado.
+        * Un frame que no llega a snr_ext_db no corta: se saltea, y se sigue
+          mientras los baches no superen ext_hueco_ms seguidos.
+
+        Devuelve los índices de los frames (dentro de `sub`) y la fila de la
+        banda donde está la llamada en cada uno.
+        """
+        ext = self.par.snr_ext_db
+        df = float(self._f_banda[1] - self._f_banda[0]) if len(self._f_banda) > 1 else 1.0
+        radio = max(1, int(round(salto_max_hz / df)))
+        dt = float(self.t[1] - self.t[0]) if len(self.t) > 1 else 1.0
+        tolera = max(1, int(round(self.par.ext_hueco_ms / 1000.0 / dt)))
+        n_filas, n_cols = sub.shape
+
+        filas = {int(i): int(pico[i]) for i in grupo}
+
+        def avanzar(desde: int, paso: int):
+            fila_ant = filas[desde]
+            j, perdidos = desde, 0
+            while 0 <= j + paso < n_cols and perdidos <= tolera:
+                j += paso
+                a, b = max(0, fila_ant - radio), min(n_filas, fila_ant + radio + 1)
+                k = a + int(sub[a:b, j].argmax())
+                if sub[k, j] >= ext:
+                    filas[j] = k
+                    fila_ant = k
+                    perdidos = 0
+                else:
+                    perdidos += 1
+
+        avanzar(int(grupo[0]), -1)
+        avanzar(int(grupo[-1]), +1)
+        orden = np.array(sorted(filas))
+        return orden, np.array([filas[i] for i in orden])
 
     def _extender(self, grupo: np.ndarray, snr: np.ndarray, f0: np.ndarray,
                   salto_max_hz: float = 4_000.0) -> np.ndarray:
@@ -327,16 +413,21 @@ class Analizador:
             return np.asarray(max(tocan, key=len))
         return np.asarray(min(grupos, key=distancia))
 
-    def _energia_armonico(self, cols: np.ndarray, f0: np.ndarray) -> np.ndarray:
+    def _energia_armonico(self, cols: np.ndarray,
+                          f0: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """
         dB sobre el fondo en 2·f0, siguiendo el contorno frame por frame.
 
         Mirar la ventana angosta alrededor del doble de la frecuencia de ESE
         frame, y no "todo lo de arriba", es lo que evita confundir el armónico
         con el moteado permanente de ~98 kHz.
+
+        Devuelve dos arreglos: los dB sobre el fondo (lo que usa el detector)
+        y el nivel absoluto de ese mismo punto (NaN donde no hay ventana).
         """
         nyq = float(self.freqs[-1])
         out = np.full(len(cols), -np.inf, dtype=np.float32)
+        absoluto = np.full(len(cols), np.nan, dtype=np.float32)
 
         for i, (col, f) in enumerate(zip(cols, f0)):
             f_arm = 2.0 * float(f)
@@ -346,8 +437,11 @@ class Analizador:
             ventana = ((self.freqs >= f_arm * (1.0 - tol)) &
                        (self.freqs <= f_arm * (1.0 + tol)))
             if ventana.any():
-                out[i] = self.r_db[ventana, col].max()
-        return out
+                rel = self.r_db[ventana, col]
+                j = int(rel.argmax())
+                out[i] = rel[j]
+                absoluto[i] = rel[j] + self.fondo_db[ventana][j]
+        return out, absoluto
 
     # ── Descriptores ────────────────────────────────────────────────────────
 
@@ -374,6 +468,14 @@ class Analizador:
         frac = (float((c.arm_db[finito] >= self.par.snr_armonico_db).mean())
                 if finito.any() else 0.0)
 
+        # Arriba contra abajo, sólo en los frames donde el armónico está: en
+        # los demás no hay trazo de arriba que comparar.
+        dif = float('nan')
+        if c.f0_abs_db is not None and c.arm_abs_db is not None:
+            con_arm = finito & (c.arm_db >= self.par.snr_armonico_db)
+            if con_arm.any():
+                dif = float(np.median(c.arm_abs_db[con_arm] - c.f0_abs_db[con_arm]))
+
         return Descriptores(
             duracion_ms=c.duracion_ms,
             f0_mediana_khz=float(np.median(f_khz)),
@@ -384,6 +486,9 @@ class Analizador:
             frac_armonico=frac,
             snr_max_db=float(c.snr.max()),
             n_frames=len(c.t),
+            desvio_khz=float(np.std(f_khz)),
+            rango_khz=float(f_khz.max() - f_khz.min()),
+            arriba_menos_abajo_db=dif,
         )
 
     def medir(self, t_centro: float, **kw) -> Optional[Descriptores]:

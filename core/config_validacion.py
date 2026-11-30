@@ -20,6 +20,12 @@ from core.parametros import CALIBRADOS, Parametros
 _PATH = os.path.normpath(os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'validacion.json'))
 
+# Se sube cada vez que cambian los valores por defecto de core/parametros.py.
+# Los umbrales guardados con una versión anterior se descartan (las rutas se
+# conservan): si no, el panel seguiría mostrando los valores viejos y la
+# comparación no usaría los nuevos.
+VERSION_PARAMETROS = 2
+
 
 class ConfigValidacion:
     """Rutas de las planillas y de los audios, más los últimos umbrales."""
@@ -61,6 +67,8 @@ def cargar() -> ConfigValidacion:
         return ConfigValidacion()
 
     guardados = datos.get('parametros') or {}
+    if datos.get('version_parametros') != VERSION_PARAMETROS:
+        guardados = {}
     campos = Parametros.__dataclass_fields__
     # Sólo los nombres que siguen existiendo, y sólo si el tipo convierte: un
     # JSON editado a mano no debería tumbar el programa.
@@ -87,5 +95,6 @@ def guardar(cfg: ConfigValidacion) -> None:
             'path_registro': cfg.path_registro,
             'path_xmaze': cfg.path_xmaze,
             'raiz_audios': cfg.raiz_audios,
+            'version_parametros': VERSION_PARAMETROS,
             'parametros': asdict(cfg.parametros),
         }, f, ensure_ascii=False, indent=2)

@@ -23,7 +23,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import QColor, QFont
 from PyQt5.QtCore import Qt, pyqtSignal
 
-from core.clasificador import TIPOS
+from core.clasificador import TIPOS, TIPOS_DETECTOR
 from core.comparador import Resultado
 from ui import markers
 from ui.vista_vocalizacion import VistaVocalizacion
@@ -32,7 +32,8 @@ from ui.vista_vocalizacion import VistaVocalizacion
 # Un color por estado, para poder barrer la tabla con la vista.
 _COLOR_ESTADO = {
     'correcta':        QColor(70, 140, 80),
-    'tipo equivocado': QColor(200, 150, 40),
+    'tipo distinto':   QColor(200, 150, 40),
+    'dudosa':          QColor(90, 170, 200),
     'no encontrada':   QColor(190, 70, 70),
     'falso positivo':  QColor(130, 110, 180),
 }
@@ -50,6 +51,11 @@ _TITULOS = [c for c, _ in _COLUMNAS]
 _COL_ESTIRA = _TITULOS.index('Por qué')
 
 
+# Cómo se ofrece en los filtros "no hay nada de ese lado".
+_NINGUNO_PLANILLA = '(no está en la planilla)'
+_NINGUNO_DETECTOR = '(no la encontró)'
+
+
 def _mmss(t: float) -> str:
     m, s = divmod(max(0.0, t), 60)
     return f'{int(m)}:{s:05.2f}'
@@ -58,7 +64,7 @@ def _mmss(t: float) -> str:
 class VentanaComparacion(QWidget):
     """Muestra un Resultado y deja navegar los errores."""
 
-    ir_a = pyqtSignal(str, float)      # (ruta del audio, instante en segundos)
+    ir_a = pyqtSignal(str, float, str)  # (ruta del audio, instante en segundos, sesión)
     closed = pyqtSignal()
 
     def __init__(self, resultado: Resultado, rutas: dict, parent=None):
@@ -139,6 +145,9 @@ class VentanaComparacion(QWidget):
                f'{r.encontradas} de {r.anotadas}', '#7fb0e0')
         bloque(f'{r.acierto_de_tipo:.0f}%', 'tipo correcto',
                f'{r.correctas} de {r.encontradas} encontradas', '#b89cf0')
+        bloque(f'{r.tipo_distinto + r.dudosas}', 'a revisar',
+               f'{r.tipo_distinto} tipo distinto · {r.dudosas} dudosas',
+               '#5aaac8')
         bloque(f'{r.precision:.0f}%', 'de lo que reporta es real',
                f'{r.encontradas} de {r.detecciones} detecciones', '#e8a85a')
         bloque(f'{r.falsos_positivos}', 'falsos positivos',
@@ -152,7 +161,7 @@ class VentanaComparacion(QWidget):
         grid = QGridLayout(g)
         grid.setSpacing(4)
 
-        cols = list(TIPOS) + ['no encontrada']
+        cols = list(TIPOS_DETECTOR) + ['no encontrada']
         for j, c in enumerate(cols):
             lbl = QLabel(c)
             lbl.setAlignment(Qt.AlignCenter)
@@ -179,9 +188,11 @@ class VentanaComparacion(QWidget):
                 grid.addWidget(celda, i + 1, j + 1)
 
         aviso = QLabel(
+            'Flat Gol: en la planilla, toda Flat que dura 30 ms o más. '
+            '"Tipo distinto" y "dudosa" son '
+            'para revisar a mano, porque la planilla también puede estar mal. '
             'Flat y FM tienen muy pocos ejemplos anotados: cada acierto mueve '
-            'su porcentaje más de diez puntos, así que esas dos cifras son '
-            'orientativas.')
+            'su porcentaje más de diez puntos.')
         aviso.setWordWrap(True)
         aviso.setStyleSheet('color:#999; font-size:11px;')
         grid.addWidget(aviso, len(TIPOS) + 1, 0, 1, len(cols) + 1)
@@ -194,8 +205,8 @@ class VentanaComparacion(QWidget):
         fila.addWidget(QLabel('Mostrar:'))
         self._filtro = QComboBox()
         self._filtro.addItems(['Sólo los errores', 'Todo',
-                               'No encontradas', 'Tipo equivocado',
-                               'Falsos positivos', 'Correctas'])
+                               'No encontradas', 'Tipo distinto',
+                               'Dudosas', 'Falsos positivos', 'Correctas'])
         self._filtro.currentIndexChanged.connect(self._aplicar_filtro)
         fila.addWidget(self._filtro)
 
@@ -205,6 +216,21 @@ class VentanaComparacion(QWidget):
         self._filtro_sesion.addItems(self._res.sesiones)
         self._filtro_sesion.currentIndexChanged.connect(self._aplicar_filtro)
         fila.addWidget(self._filtro_sesion)
+
+        # Por tipo, de los dos lados: lo que dice la planilla y lo que dijo el
+        # detector. Juntos dejan ir directo a una celda de la matriz, por
+        # ejemplo "planilla Flat Gol, detector FM".
+        fila.addWidget(QLabel('   Planilla:'))
+        self._filtro_planilla = QComboBox()
+        self._filtro_planilla.addItems(['Todas'] + list(TIPOS) + [_NINGUNO_PLANILLA])
+        self._filtro_planilla.currentIndexChanged.connect(self._aplicar_filtro)
+        fila.addWidget(self._filtro_planilla)
+
+        fila.addWidget(QLabel('   Detector:'))
+        self._filtro_detector = QComboBox()
+        self._filtro_detector.addItems(['Todos'] + list(TIPOS_DETECTOR) + [_NINGUNO_DETECTOR])
+        self._filtro_detector.currentIndexChanged.connect(self._aplicar_filtro)
+        fila.addWidget(self._filtro_detector)
 
         fila.addStretch()
         self._cuenta = QLabel('')
@@ -241,9 +267,17 @@ class VentanaComparacion(QWidget):
     def _aplicar_filtro(self):
         quiere = self._filtro.currentText()
         sesion = self._filtro_sesion.currentText()
+        en_planilla = self._filtro_planilla.currentText()
+        en_detector = self._filtro_detector.currentText()
 
         def pasa(c):
             if sesion != 'Todas' and c.sesion != sesion:
+                return False
+            if en_planilla != 'Todas' and \
+                    (c.tipo_planilla or _NINGUNO_PLANILLA) != en_planilla:
+                return False
+            if en_detector != 'Todos' and \
+                    (c.tipo_detectado or _NINGUNO_DETECTOR) != en_detector:
                 return False
             if quiere == 'Todo':
                 return True
@@ -251,7 +285,8 @@ class VentanaComparacion(QWidget):
                 return c.es_error
             return c.estado == {
                 'No encontradas': 'no encontrada',
-                'Tipo equivocado': 'tipo equivocado',
+                'Tipo distinto': 'tipo distinto',
+                'Dudosas': 'dudosa',
                 'Falsos positivos': 'falso positivo',
                 'Correctas': 'correcta',
             }[quiere]
@@ -279,7 +314,7 @@ class VentanaComparacion(QWidget):
 
         self._cuenta.setText(
             f'{len(self._filas)} fila(s)  ·  clic para ver el espectrograma, '
-            'doble clic para abrir el audio en el programa')
+            'doble clic para abrirla en las ventanas del programa, con tus ajustes')
         self._cuenta.setStyleSheet('color:#999;')
 
     # ── Acciones ────────────────────────────────────────────────────────────
@@ -318,7 +353,7 @@ class VentanaComparacion(QWidget):
                 f'No se encontró el audio de la sesión {caso.sesion}')
             self._cuenta.setStyleSheet('color:#e07a7a;')
             return
-        self.ir_a.emit(ruta, caso.t_s)
+        self.ir_a.emit(ruta, caso.t_s, caso.sesion)
 
     def _fila_botones(self) -> QHBoxLayout:
         fila = QHBoxLayout()

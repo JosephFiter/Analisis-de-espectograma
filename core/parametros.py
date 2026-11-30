@@ -28,8 +28,52 @@ class Parametros:
     """
 
     # ── Qué cuenta como llamada ──────────────────────────────────────────────
+    umbral_desvios: float = 4.0
+    """Umbral adaptativo por audio: cuántas desviaciones estándar tiene que
+    sobresalir una llamada sobre el ruido de ese audio. Pedido en la reunión:
+    un umbral específico para cada audio, calculado sin contar las
+    vocalizaciones, con la cantidad de desviaciones fija para arrancar.
+
+    Cómo se calcula (DetectorTipos._umbrales_por_zona):
+
+    1. Una primera pasada con el umbral fijo `snr_min_db` encuentra las
+       vocalizaciones obvias.
+    2. La banda de búsqueda se parte en zonas de 5 kHz. Para cada zona se
+       toma, en cada instante del audio, su punto más fuerte, salvo en los
+       instantes de las vocalizaciones (±50 ms): así la propia llamada no
+       infla la cuenta.
+    3. El umbral de la zona es la media de esos puntos más `umbral_desvios`
+       veces su desviación estándar.
+    4. Una segunda pasada busca con el umbral de cada zona.
+
+    Por qué por zona y no uno solo: dentro de cada frecuencia el ruido varía
+    igual en todo el rango (unos 5-6 dB de desvío), pero sus picos raros no:
+    abajo de 40 kHz llegan a 22-31 dB, entre 50 y 65 kHz a 11-19. Con un
+    umbral por zona la zona baja, más ruidosa, se vuelve más exigente y las
+    tranquilas más permisivas. Es lo que deja buscar desde 35 kHz.
+
+    Medido sobre las 217 anotadas (piso de la banda en 38 kHz, sin el resto
+    de los cambios de esa fecha):
+
+        desvíos   halladas  bien   falsos
+        (fijo)      189      178     47
+         3.0        211      190    828
+         4.0        205      195     99   ← elegido
+         4.5        198      186     56
+         5.0        192      180     42
+         5.5        184      174     27
+
+    Se eligió 4 porque es el que más halla y mejor clasifica; los falsos
+    positivos no se usan para decidir, porque una detección sin anotar puede
+    ser una vocalización real que no se anotó. En 0 (o infinito) se usa el
+    umbral fijo `snr_min_db` en una sola pasada, como antes.
+
+    Costo: el audio se recorre dos veces, así que tarda el doble."""
+
     snr_min_db: float = 18.0
     """Cuántos dB tiene que sobresalir el pico sobre el fondo de su banda.
+    Con el umbral adaptativo activo (`umbral_desvios`), éste es el de la
+    primera pasada, la que encuentra las vocalizaciones obvias.
 
     PENDIENTE: medido sobre las 217 anotadas, este valor deja afuera 56 — el
     26% — y la cátedra lo marcó caso por caso ("pocos decibeles, pero se ve").
@@ -47,12 +91,17 @@ class Parametros:
     medido en una ablación de 4 sesiones bajarlo no agregó ni un falso
     positivo."""
 
-    f0_min_hz: float = 38_000.0
+    f0_min_hz: float = 35_000.0
     f0_max_hz: float = 70_000.0
     """Dónde se busca la fundamental. El techo evita tomar el armónico por
     fundamental.
 
-    PENDIENTE: el piso de 38 kHz deja afuera 27 de las 217 anotadas — el 12% —
+    Bajado de 38 a 35 kHz junto con el umbral adaptativo por zona, que hace
+    más exigente la zona baja y ruidosa. Había una Flat de 80 ms y 41 dB a
+    34 kHz (11izq_d20260211_t7, 70.4 s) que el detector no podía ver. Con 35
+    kHz se encuentra y sale Flat Gol; con 32 kHz se pierde otra Flat Gol.
+
+    Historia: el piso de 38 kHz dejaba afuera 27 de las 217 anotadas — el 12% —
     y la cátedra lo marcó explícitamente ("pegada a la banda de ruido y por
     debajo de 40 kHz", "parece harmonic entre 30 y 60 kHz; el detector no
     parece preparado para ese rango").
@@ -61,7 +110,7 @@ class Parametros:
         30 kHz              1
         32 kHz              4
         36 kHz             16
-        38 kHz             27    ← el actual
+        38 kHz             27    ← el anterior
 
     Medido en una ablación de 4 sesiones, bajarlo a 32 kHz no agregó ni un
     falso positivo. Para llamadas aversivas de 22 kHz habría que bajarlo más."""
@@ -125,6 +174,42 @@ class Parametros:
     """Cuánto puede moverse el contorno (kHz, percentil 90 menos percentil 10)
     para seguir contando como plano. Separa Flat de FM."""
 
+    corte_desvio_fm: float = 0.8
+    """Separa Flat de FM por la desviación estándar de la frecuencia a lo
+    largo de la llamada (kHz), como se pidió en la reunión. Reemplaza a
+    `corte_recorrido_fm`.
+
+    En las anotadas que el detector encuentra, las Flat llegan hasta 0.53
+    kHz de desvío y las FM empiezan en 1.20: el corte va en el medio. El
+    recorrido (percentil 90 menos 10) también las separaba; el mínimo y
+    máximo separa peor, porque un ganchito al principio o al final de una
+    Flat ya la hace parecer FM. En infinito se usa el recorrido."""
+
+    flat_gol_min_ms: float = 30.0
+    """Duración mínima de una Flat Gol: una Flat fuerte y larga, sin
+    armónico. Es su propia categoría, no una Flat ni una FM. Definida en la
+    reunión: mínimo 30 ms. En la comparación, una Flat de la planilla con esta
+    duración o más cuenta como Flat Gol. En infinito la categoría se apaga."""
+
+    flat_gol_snr_db: float = 20.0
+    """Cuán fuerte tiene que ser una Flat Gol: dB del pico sobre el fondo."""
+
+    flat_gol_max_desvio_khz: float = 1.0
+    """Cuánto puede variar la frecuencia de una Flat Gol (desviación estándar
+    del contorno, kHz). Se le deja variar un poco más que a una Flat común
+    (corte_desvio_fm, 0.8) para no ser exigente, pero no tanto como a una FM:
+    en las anotadas, las Flat tienen hasta 0.53 kHz y las FM desde 1.20.
+
+    Medido con todo lo de esa fecha junto: de las 5 Flat de la planilla que
+    duran 30 ms o más, 4 salen Flat Gol. La que falta es una llamada débil de
+    30 ms a 61 kHz que se mide en 27 ms y con la frecuencia inestable."""
+
+    dudosa_margen_db: float = 0.0
+    """Una llamada con armónico pasa a 'dudosa' si el trazo de arriba (2·f0)
+    suena más que esto por encima del de abajo (f0), en nivel absoluto. En
+    una armónica de verdad el de abajo suena igual o más. En infinito no se
+    marca ninguna."""
+
     corte_modulacion: float = 2.55
     """Separa harmonic de complex_harmonic. Sólo se usa si se desactiva
     AGRUPAR_ARMONICAS en core/clasificador.py."""
@@ -134,6 +219,28 @@ class Parametros:
     """Umbral para estirar la llamada una vez encontrada. Más bajo que
     snr_min_db porque una llamada entra y sale gradualmente: con un umbral
     único la duración medida salía a la mitad de la anotada."""
+
+    ext_hueco_ms: float = 2.0
+    """Baches que se toleran al medir la duración de la llamada, en ms.
+
+    El problema: al estirar la llamada desde su parte fuerte, el detector se
+    cortaba en el primer instante que no llegaba a snr_ext_db, o donde el
+    pico de la banda saltaba a un ruido en otra frecuencia. En una llamada
+    débil eso pasa enseguida, y la duración salía cortísima: una Flat de 45
+    ms se medía en 9. Para Flat Gol, que se define por durar 30 ms o más,
+    medir bien la duración es lo central.
+
+    Con esto la llamada se sigue por su propia frecuencia y un bache corto no
+    la corta (Analizador._seguir). Medido sobre llamadas anotadas: con 1 ms
+    se queda corta, con 3 a veces se pasa; con 2 la Flat de 45 ms da 46, la de
+    25 da 25.6 y la de 30 da 27.
+
+    Sólo cambia la duración. Si se usa para todo el contorno, los instantes
+    débiles que agrega no muestran el armónico, la fracción con armónico baja
+    y llamadas harmonic pasan a sin armónico: probado, "tipo distinto" subía
+    de 10 a 27.
+
+    En 0 se mide como antes."""
 
     snr_armonico_db: float = 10.0
     """Cuánto tiene que sobresalir el armónico. Va más bajo que snr_min_db

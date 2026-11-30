@@ -38,8 +38,22 @@ TIPOS_PLANILLA = ('Flat', 'FM', 'harmonic', 'complex_harmonic')
 # Si está activo, `harmonic` y `complex_harmonic` salen como una sola clase.
 AGRUPAR_ARMONICAS = True
 
-# Los tipos que el detector realmente entrega.
-TIPOS = ('Flat', 'FM', 'harmonic') if AGRUPAR_ARMONICAS else TIPOS_PLANILLA
+FLAT_GOL = 'Flat Gol'
+DUDOSA = 'dudosa'
+
+# Los tipos con los que se compara contra la planilla (las filas de la
+# matriz). 'Flat Gol' es su propio tipo: una Flat fuerte y larga. La planilla
+# no tiene esa columna, pero sí la duración de cada llamada, así que una Flat
+# anotada que dura flat_gol_min_ms o más se cuenta como Flat Gol (ver
+# tipo_planilla).
+TIPOS = (('Flat', 'FM', 'harmonic', FLAT_GOL) if AGRUPAR_ARMONICAS
+         else TIPOS_PLANILLA + (FLAT_GOL,))
+
+# 'dudosa' sólo la da el detector: tiene armónico, pero el trazo de arriba
+# suena más que el de abajo, y en una armónica de verdad la fundamental
+# (abajo) suena igual o más. Queda para revisar a mano si es harmonic o no.
+# Ver dudosa_margen_db.
+TIPOS_DETECTOR = TIPOS + (DUDOSA,)
 
 
 def agrupar(tipo: str) -> str:
@@ -47,6 +61,24 @@ def agrupar(tipo: str) -> str:
     if AGRUPAR_ARMONICAS and tipo == 'complex_harmonic':
         return 'harmonic'
     return tipo
+
+
+def tipo_planilla(tipo: str, duracion_ms: Optional[float],
+                  par: Parametros = CALIBRADOS) -> str:
+    """
+    El tipo de una llamada anotada, en la taxonomía del detector: una Flat
+    anotada con flat_gol_min_ms o más de duración es Flat Gol.
+    """
+    tipo = agrupar(tipo)
+    if (tipo == 'Flat' and duracion_ms is not None and duracion_ms == duracion_ms
+            and duracion_ms >= par.flat_gol_min_ms):
+        return FLAT_GOL
+    return tipo
+
+
+def coincide(detectado: str, planilla: str) -> bool:
+    """¿El tipo que dio el detector es el que dice la planilla?"""
+    return detectado == agrupar(planilla)
 
 
 # Los cortes no viven acá: están en core/parametros.py junto con la medición
@@ -77,6 +109,12 @@ def clasificar(d: Optional[Descriptores],
         return None
 
     if d.frac_armonico >= par.corte_armonico:
+        dif = d.arriba_menos_abajo_db
+        if dif == dif and dif > par.dudosa_margen_db:   # dif == dif: no es NaN
+            return Resultado(DUDOSA,
+                             f'armónico en {d.frac_armonico:.0%} de los frames, '
+                             f'pero el de arriba suena {dif:.1f} dB más que el '
+                             'de abajo')
         if AGRUPAR_ARMONICAS:
             return Resultado('harmonic',
                              f'armónico en {d.frac_armonico:.0%} de los frames')
@@ -88,6 +126,26 @@ def clasificar(d: Optional[Descriptores],
         return Resultado('complex_harmonic',
                          f'armónico en {d.frac_armonico:.0%} de los frames, '
                          f'modulación {m:.2f} > {par.corte_modulacion}')
+
+    # Flat Gol: una Flat fuerte y larga. Se le deja variar la frecuencia un
+    # poco más que a una Flat común, pero no tanto como a una FM.
+    if (d.duracion_ms >= par.flat_gol_min_ms and
+            d.snr_max_db >= par.flat_gol_snr_db and
+            d.desvio_khz <= par.flat_gol_max_desvio_khz):
+        return Resultado(FLAT_GOL,
+                         f'sin armónico, {d.duracion_ms:.0f} ms ≥ '
+                         f'{par.flat_gol_min_ms:g}, {d.snr_max_db:.0f} dB ≥ '
+                         f'{par.flat_gol_snr_db:g}, desvío {d.desvio_khz:.2f} ≤ '
+                         f'{par.flat_gol_max_desvio_khz:g} kHz')
+
+    if par.corte_desvio_fm == par.corte_desvio_fm and par.corte_desvio_fm < float('inf'):
+        if d.desvio_khz <= par.corte_desvio_fm:
+            return Resultado('Flat',
+                             f'sin armónico, desvío {d.desvio_khz:.2f} kHz '
+                             f'≤ {par.corte_desvio_fm}')
+        return Resultado('FM',
+                         f'sin armónico, desvío {d.desvio_khz:.2f} kHz '
+                         f'> {par.corte_desvio_fm}')
 
     if d.recorrido_khz <= par.corte_recorrido_fm:
         return Resultado('Flat',

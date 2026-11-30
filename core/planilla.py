@@ -93,6 +93,17 @@ ANOTACIONES_EXTRA = [
 ]
 
 
+# Tipos que la planilla anotó mal, confirmados a mano. Cuando el detector da
+# un tipo distinto al de la planilla no siempre es el detector el que se
+# equivoca: quien anotó también pudo errar. Lo que se revise y se confirme
+# va acá, y la comparación usa el tipo corregido.
+#
+# Formato: {'rata': '11izq', 'trial': 7, 't_s': 55.27, 'tipo': 'Flat',
+#           'nota': 'por qué se corrigió y quién lo revisó'}
+# `t_s` es el instante tal como figura en la planilla (se busca a ±50 ms).
+CORRECCIONES_TIPO = []
+
+
 @dataclass(frozen=True)
 class Sesion:
     """Una grabación: una rata en un ensayo."""

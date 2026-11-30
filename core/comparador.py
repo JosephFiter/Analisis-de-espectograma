@@ -35,10 +35,12 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 import soundfile as sf
 
-from core.clasificador import TIPOS, agrupar
+from core.clasificador import (DUDOSA, TIPOS, TIPOS_DETECTOR, agrupar, coincide,
+                               tipo_planilla)
 from core.parametros import CALIBRADOS, Parametros
-from core.planilla import (ANOTACIONES_EXTRA, Vocalizacion as Anotacion,
-                           leer_vocalizaciones, ubicar_audios)
+from core.planilla import (ANOTACIONES_EXTRA, CORRECCIONES_TIPO,
+                           Vocalizacion as Anotacion, leer_vocalizaciones,
+                           ubicar_audios)
 from core.tipo_detector import DetectorTipos, Vocalizacion
 
 # Cuánto puede separarse una detección de la marca para contarlas la misma.
@@ -61,16 +63,25 @@ class Caso:
     snr_db: float = 0.0
     motivo: str = ''
     fila_excel: Optional[int] = None
+    t_detectado: Optional[float] = None   # dónde empieza la detección, si la hay
 
     @property
     def estado(self) -> str:
+        """
+        'tipo distinto' y 'dudosa' no se cuentan como error del detector sin
+        más: la planilla también puede estar mal anotada. Son para revisar a
+        mano; las que se confirmen como error de la planilla se registran en
+        CORRECCIONES_TIPO de core/planilla.py.
+        """
         if self.tipo_planilla is None:
             return 'falso positivo'
         if self.tipo_detectado is None:
             return 'no encontrada'
-        if self.tipo_detectado == self.tipo_planilla:
+        if coincide(self.tipo_detectado, self.tipo_planilla):
             return 'correcta'
-        return 'tipo equivocado'
+        if self.tipo_detectado == DUDOSA:
+            return 'dudosa'
+        return 'tipo distinto'
 
     @property
     def es_error(self) -> bool:
@@ -104,6 +115,14 @@ class Resultado:
     @property
     def correctas(self) -> int:
         return sum(1 for c in self.casos if c.estado == 'correcta')
+
+    @property
+    def tipo_distinto(self) -> int:
+        return sum(1 for c in self.casos if c.estado == 'tipo distinto')
+
+    @property
+    def dudosas(self) -> int:
+        return sum(1 for c in self.casos if c.estado == 'dudosa')
 
     @property
     def falsos_positivos(self) -> int:
@@ -147,8 +166,14 @@ class Resultado:
         return out
 
     def matriz(self) -> Dict[str, Dict[str, int]]:
-        """{tipo anotado: {tipo detectado o 'no encontrada': cuántas}}."""
-        m = {t: {**{u: 0 for u in TIPOS}, 'no encontrada': 0} for t in TIPOS}
+        """
+        {tipo anotado: {tipo detectado o 'no encontrada': cuántas}}.
+
+        Las filas son los tipos de la planilla; las columnas, los del
+        detector, que tiene dos más (Flat Gol y dudosa).
+        """
+        m = {t: {**{u: 0 for u in TIPOS_DETECTOR}, 'no encontrada': 0}
+             for t in TIPOS}
         for c in self.casos:
             if c.tipo_planilla is None:
                 continue
@@ -157,11 +182,13 @@ class Resultado:
 
     def resumen(self) -> str:
         """Una línea para la barra de estado."""
+        a_revisar = self.tipo_distinto + self.dudosas
         return (f'{self.encontradas}/{self.anotadas} encontradas '
                 f'({self.recall:.0f}%) · {self.correctas} bien clasificadas '
                 f'({self.acierto_total:.0f}% del total) · '
-                f'{self.falsos_positivos} falsos positivos '
-                f'(precisión {self.precision:.0f}%)')
+                f'{a_revisar} a revisar ({self.tipo_distinto} tipo distinto, '
+                f'{self.dudosas} dudosas) · '
+                f'{self.falsos_positivos} falsos positivos')
 
 
 class Comparador:
@@ -225,8 +252,17 @@ class Comparador:
         archivo = os.path.basename(ruta)
         usadas: set = set()
 
+        rata = anotadas[0].sesion.rata
+        trial = anotadas[0].sesion.trial
+        correcciones = [e for e in CORRECCIONES_TIPO
+                        if e['rata'] == rata and e['trial'] == trial]
+
         for a in sorted(anotadas, key=lambda x: x.t_s):
-            tipo_real = agrupar(a.tipo)
+            tipo_real = tipo_planilla(a.tipo, a.duracion_ms, self.par)
+            # Un tipo que se confirmó a mano que la planilla anotó mal.
+            for e in correcciones:
+                if abs(e['t_s'] - a.t_s) <= 0.05:
+                    tipo_real = agrupar(e['tipo'])
             cerca = [(abs(d.inicio_s - a.t_s), i)
                      for i, d in enumerate(detectadas)
                      if i not in usadas and abs(d.inicio_s - a.t_s) <= self.tol_s]
@@ -243,11 +279,9 @@ class Comparador:
                 sesion=sid, archivo=archivo, t_s=a.t_s,
                 tipo_planilla=tipo_real, tipo_detectado=d.tipo,
                 duracion_ms=d.duracion_ms, f0_khz=d.f0_khz, snr_db=d.snr_db,
-                motivo=d.motivo, fila_excel=a.fila))
+                motivo=d.motivo, fila_excel=a.fila, t_detectado=d.inicio_s))
 
         # Lo que el detector reportó y no se apareó con nada.
-        rata = anotadas[0].sesion.rata
-        trial = anotadas[0].sesion.trial
         tolerados = [e['t_s'] for e in ANOTACIONES_EXTRA
                      if e['rata'] == rata and e['trial'] == trial]
 
@@ -262,4 +296,4 @@ class Comparador:
                 sesion=sid, archivo=archivo, t_s=d.inicio_s,
                 tipo_planilla=None, tipo_detectado=d.tipo,
                 duracion_ms=d.duracion_ms, f0_khz=d.f0_khz, snr_db=d.snr_db,
-                motivo=d.motivo))
+                motivo=d.motivo, t_detectado=d.inicio_s))
