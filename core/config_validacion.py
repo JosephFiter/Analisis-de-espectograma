@@ -24,7 +24,7 @@ _PATH = os.path.normpath(os.path.join(
 # Los umbrales guardados con una versión anterior se descartan (las rutas se
 # conservan): si no, el panel seguiría mostrando los valores viejos y la
 # comparación no usaría los nuevos.
-VERSION_PARAMETROS = 2
+VERSION_PARAMETROS = 3
 
 
 class ConfigValidacion:

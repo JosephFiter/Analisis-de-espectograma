@@ -60,6 +60,7 @@ class Contorno:
     f0: np.ndarray            # frecuencia de la fundamental (Hz)
     snr: np.ndarray           # dB sobre el fondo de su propia banda
     arm_db: np.ndarray        # dB sobre el fondo en 2·f0, frame por frame
+    arm_ref_db: float = -np.inf  # lo mismo a los costados de la llamada (p90)
     # Nivel absoluto (sin descontar el fondo) de la fundamental y de 2·f0, en
     # dB. Es lo que se ve en el espectrograma de la pantalla principal: sirve
     # para comparar qué tan intenso es el trazo de abajo contra el de arriba.
@@ -92,6 +93,9 @@ class Descriptores:
     frac_armonico: float       # fracción de frames con energía en 2·f0
     snr_max_db: float
     n_frames: int
+    # Igual que frac_armonico, pero sin contar los frames donde 2·f0 no
+    # supera lo que hay en esa banda a los costados de la llamada.
+    frac_armonico_propio: Optional[float] = None
     desvio_khz: float = 0.0        # desviación estándar del contorno
     rango_khz: float = 0.0         # máximo menos mínimo del contorno
     # Cuántos dB más intenso es el trazo de arriba (2·f0) que el de abajo
@@ -294,6 +298,7 @@ class Analizador:
             f0=f0_grupo,
             snr=snr[grupo],
             arm_db=arm_db,
+            arm_ref_db=self._armonico_al_costado(idx, f0_grupo),
             f0_abs_db=self._r_banda[fila, idx] + fondo_banda[fila],
             arm_abs_db=arm_abs,
             span=span,
@@ -443,6 +448,30 @@ class Analizador:
                 absoluto[i] = rel[j] + self.fondo_db[ventana][j]
         return out, absoluto
 
+    def _armonico_al_costado(self, idx: np.ndarray, f0: np.ndarray) -> float:
+        """
+        Cuánto hay en la banda del armónico justo antes y justo después de la
+        llamada (percentil 90 de los frames vecinos). Ver control_arm_hasta_ms.
+        """
+        par = self.par
+        if par.control_arm_hasta_ms <= 0 or len(idx) == 0:
+            return -np.inf
+        dt = self.t[1] - self.t[0] if len(self.t) > 1 else HOP / self.sr
+        d0 = int(round(par.control_arm_desde_ms / 1000.0 / dt))
+        d1 = int(round(par.control_arm_hasta_ms / 1000.0 / dt))
+        n = len(self.t)
+        vecinos = np.r_[np.arange(idx[0] - d1, idx[0] - d0),
+                        np.arange(idx[-1] + d0 + 1, idx[-1] + d1 + 1)]
+        vecinos = vecinos[(vecinos >= 0) & (vecinos < n)]
+
+        tol = par.tol_armonico
+        f_arm = 2.0 * float(np.median(f0))
+        banda = ((self.freqs >= f_arm * (1.0 - tol)) &
+                 (self.freqs <= f_arm * (1.0 + tol)))
+        if not len(vecinos) or not banda.any():
+            return -np.inf
+        return float(np.percentile(self.r_db[banda][:, vecinos].max(axis=0), 90))
+
     # ── Descriptores ────────────────────────────────────────────────────────
 
     def describir(self, c: Contorno) -> Descriptores:
@@ -467,12 +496,17 @@ class Analizador:
         finito = np.isfinite(c.arm_db)
         frac = (float((c.arm_db[finito] >= self.par.snr_armonico_db).mean())
                 if finito.any() else 0.0)
+        propio = (float(((c.arm_db[finito] >= self.par.snr_armonico_db) &
+                         (c.arm_db[finito] >= c.arm_ref_db)).mean())
+                  if finito.any() else 0.0)
 
-        # Arriba contra abajo, sólo en los frames donde el armónico está: en
-        # los demás no hay trazo de arriba que comparar.
+        # Arriba contra abajo, sólo en los frames donde el armónico propio
+        # está (el que pasa el control de los costados): en los demás no hay
+        # trazo de arriba que comparar, o lo que hay es el moteado.
         dif = float('nan')
         if c.f0_abs_db is not None and c.arm_abs_db is not None:
-            con_arm = finito & (c.arm_db >= self.par.snr_armonico_db)
+            con_arm = (finito & (c.arm_db >= self.par.snr_armonico_db) &
+                       (c.arm_db >= c.arm_ref_db))
             if con_arm.any():
                 dif = float(np.median(c.arm_abs_db[con_arm] - c.f0_abs_db[con_arm]))
 
@@ -486,6 +520,7 @@ class Analizador:
             frac_armonico=frac,
             snr_max_db=float(c.snr.max()),
             n_frames=len(c.t),
+            frac_armonico_propio=propio,
             desvio_khz=float(np.std(f_khz)),
             rango_khz=float(f_khz.max() - f_khz.min()),
             arriba_menos_abajo_db=dif,
