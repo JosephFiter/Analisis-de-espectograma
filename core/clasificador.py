@@ -30,9 +30,6 @@ from typing import Optional
 
 from core.descriptores import Descriptores
 from core.parametros import CALIBRADOS, Parametros
-from core.revision import ZONAS_RUIDO_KHZ, en_zona_ruido
-
-_ZONAS_TEXTO = ' y '.join(f'{lo:g}-{hi:g}' for lo, hi in ZONAS_RUIDO_KHZ)
 
 
 # Los cuatro tipos tal como los anotó la cátedra.
@@ -54,8 +51,9 @@ TIPOS = (('Flat', 'FM', 'harmonic', FLAT_GOL) if AGRUPAR_ARMONICAS
 
 # 'dudosa' sólo la da el detector: tiene armónico, pero el trazo de arriba
 # suena más que el de abajo, y en una armónica de verdad la fundamental
-# (abajo) suena igual o más. Queda para revisar a mano si es harmonic o no.
-# Ver dudosa_margen_db.
+# (abajo) suena igual o más. Si cumple eso no es harmonic: es dudosa, un tipo
+# más, y se compara contra la planilla como cualquier otro (la planilla no
+# tiene ese tipo, así que contra ella nunca coincide). Ver dudosa_margen_db.
 TIPOS_DETECTOR = TIPOS + (DUDOSA,)
 
 
@@ -111,14 +109,11 @@ def clasificar(d: Optional[Descriptores],
     if d is None or d.n_frames < 3:
         return None
 
-    # Frecuencia en una franja de ruido de fondo: no se descarta, pero queda
-    # como dudosa para revisar a mano. Ahí cae más de la mitad de lo que el
-    # detector reporta y no está en la planilla, y una de cada diez llamadas
-    # reales: no se puede decidir solo. Ver ZONAS_RUIDO_KHZ en core/revision.py.
-    if en_zona_ruido(d.f0_mediana_khz):
-        return Resultado(DUDOSA,
-                         f'frecuencia {d.f0_mediana_khz:.1f} kHz, en zona de '
-                         f'ruido ({_ZONAS_TEXTO} kHz): revisar a mano')
+    # La frecuencia sola no decide el tipo: una llamada en una franja de ruido
+    # (ZONAS_RUIDO_KHZ de core/revision.py) se clasifica como cualquier otra.
+    # Esa regla convertía en dudosa todo lo de 40-44 y 64-66 kHz, Flat Gol
+    # incluidas; se sacó el 2026-11-30 por decisión del usuario: dudosa es
+    # sólo la armónica rara (ver dudosa_margen_db).
 
     # El armónico que cuenta es el propio de la llamada: el que no se repite
     # a los costados (ver control_arm_hasta_ms en core/parametros.py).

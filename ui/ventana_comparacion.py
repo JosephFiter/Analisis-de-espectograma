@@ -175,9 +175,12 @@ class VentanaComparacion(QWidget):
                f'{r.encontradas} de {r.anotadas}', '#7fb0e0')
         bloque(f'{r.acierto_de_tipo:.0f}%', 'tipo correcto',
                f'{r.correctas} de {r.encontradas} encontradas', '#b89cf0')
-        bloque(f'{r.tipo_distinto + r.dudosas}', 'a revisar',
-               f'{r.tipo_distinto} tipo distinto · {r.dudosas} dudosas '
-               f'({r.dudosas_sin_anotar} sin anotar)',
+        bloque(f'{r.tipo_distinto}', 'tipo distinto',
+               'la planilla dice otro tipo', '#c89628')
+        segun = r.dudosas_segun_planilla()
+        bloque(f'{r.dudosas}', 'dudosas',
+               'planilla: ' + (', '.join(f'{n} {t}' for t, n in segun.items())
+                               or '—'),
                '#5aaac8')
         bloque(f'{r.precision:.0f}%', 'de lo que reporta es real',
                f'{r.encontradas} de {r.detecciones} detecciones', '#e8a85a')
@@ -220,8 +223,8 @@ class VentanaComparacion(QWidget):
 
         aviso = QLabel(
             'Flat Gol: en la planilla, toda Flat que dura 30 ms o más. '
-            '"Tipo distinto" y "dudosa" son '
-            'para revisar a mano, porque la planilla también puede estar mal. '
+            'Dudosa es un tipo del detector que la planilla no tiene: su '
+            'columna muestra qué dice la planilla de esas llamadas. '
             'Flat y FM tienen muy pocos ejemplos anotados: cada acierto mueve '
             'su porcentaje más de diez puntos.')
         aviso.setWordWrap(True)
@@ -377,10 +380,11 @@ class VentanaComparacion(QWidget):
                 return True
             if quiere == 'Sólo los errores':
                 return c.es_error
+            if quiere == 'Dudosas':
+                return c.tipo_detectado == 'dudosa'
             return c.estado == {
                 'No encontradas': 'no encontrada',
                 'Tipo distinto': 'tipo distinto',
-                'Dudosas': 'dudosa',
                 'Falsos positivos': 'falso positivo',
                 'Correctas': 'correcta',
             }[quiere]

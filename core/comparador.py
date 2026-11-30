@@ -79,21 +79,18 @@ class Caso:
     @property
     def estado(self) -> str:
         """
-        'tipo distinto' y 'dudosa' no se cuentan como error del detector sin
-        más: la planilla también puede estar mal anotada. Son para revisar a
-        mano; las que se confirmen como error de la planilla se registran en
-        CORRECCIONES_TIPO de core/planilla.py.
+        'dudosa' es un tipo más: se cuenta como cualquier otro. Si no está en
+        la planilla es un falso positivo, y si la planilla dice otro tipo es
+        'tipo distinto' (la planilla no tiene 'dudosa', así que nunca
+        coincide). 'tipo distinto' puede ser un error de la planilla: las que
+        se confirmen a mano van a CORRECCIONES_TIPO de core/planilla.py.
         """
         if self.tipo_planilla is None:
-            # Una dudosa que no está en la planilla no es un error todavía:
-            # el detector mismo avisó que hay que mirarla.
-            return 'dudosa' if self.tipo_detectado == DUDOSA else 'falso positivo'
+            return 'falso positivo'
         if self.tipo_detectado is None:
             return 'no encontrada'
         if coincide(self.tipo_detectado, self.tipo_planilla):
             return 'correcta'
-        if self.tipo_detectado == DUDOSA:
-            return 'dudosa'
         return 'tipo distinto'
 
     @property
@@ -135,14 +132,20 @@ class Resultado:
 
     @property
     def dudosas(self) -> int:
-        return sum(1 for c in self.casos if c.estado == 'dudosa')
+        """Cuántas detecciones salieron con tipo dudosa."""
+        return sum(1 for c in self.casos if c.tipo_detectado == DUDOSA)
 
     @property
     def dudosas_sin_anotar(self) -> int:
-        """Dudosas que no están en la planilla: pendientes de revisar a mano.
-        No cuentan como falso positivo ni como acierto."""
+        """Dudosas que no están en la planilla (cuentan como falso positivo)."""
         return sum(1 for c in self.casos
-                   if c.tipo_planilla is None and c.estado == 'dudosa')
+                   if c.tipo_detectado == DUDOSA and c.tipo_planilla is None)
+
+    def dudosas_segun_planilla(self) -> Dict[str, int]:
+        """Qué dice la planilla de las que el detector llamó dudosa."""
+        cuenta = Counter((c.tipo_planilla or 'no está en la planilla')
+                         for c in self.casos if c.tipo_detectado == DUDOSA)
+        return dict(cuenta.most_common())
 
     @property
     def falsos_positivos(self) -> int:
@@ -150,8 +153,7 @@ class Resultado:
 
     @property
     def detecciones(self) -> int:
-        """Lo que el detector reporta como llamada segura: sin las dudosas
-        sin anotar, que quedan para revisar."""
+        """Todo lo que el detector reporta, dudosas incluidas."""
         return self.encontradas + self.falsos_positivos + self.extras_confirmados
 
     # ── Porcentajes ─────────────────────────────────────────────────────────
@@ -204,14 +206,12 @@ class Resultado:
 
     def resumen(self) -> str:
         """Una línea para la barra de estado."""
-        a_revisar = self.tipo_distinto + self.dudosas
         return (f'{self.encontradas}/{self.anotadas} encontradas '
                 f'({self.recall:.0f}%) · {self.correctas} bien clasificadas '
                 f'({self.acierto_total:.0f}% del total) · '
-                f'{a_revisar} a revisar ({self.tipo_distinto} tipo distinto, '
-                f'{self.dudosas} dudosas, {self.dudosas_sin_anotar} de ellas '
-                f'sin anotar) · '
-                f'{self.falsos_positivos} falsos positivos')
+                f'{self.tipo_distinto} tipo distinto · '
+                f'{self.falsos_positivos} falsos positivos · '
+                f'{self.dudosas} dudosas')
 
 
 class Comparador:

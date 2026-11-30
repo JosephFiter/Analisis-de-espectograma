@@ -31,10 +31,9 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from core.clasificador import DUDOSA, FLAT_GOL, Resultado, clasificar
+from core.clasificador import FLAT_GOL, Resultado, clasificar
 from core.descriptores import HOP, Analizador, Descriptores
 from core.parametros import CALIBRADOS, Parametros
-from core.revision import en_zona_ruido
 
 
 # Los umbrales están en core/parametros.py, con la medición que justifica
@@ -129,15 +128,9 @@ class DetectorTipos:
             encontradas = self._detectar(y, sr, progress_cb, abort_cb)
         finally:
             self._cache_bloques = {}
-
-        # Modo limpio: fuera las dudosas débiles de la zona de ruido. Se
-        # filtra recién al final, y no al clasificar, para que la medición
-        # del ruido del umbral adaptativo sea la misma en los dos modos.
-        minimo = self.par.zona_ruido_min_db
-        if minimo > 0:
-            encontradas = [v for v in encontradas
-                           if not (v.tipo == DUDOSA and en_zona_ruido(v.f0_khz)
-                                   and v.snr_db < minimo)]
+        # El modo limpio (core/modo.py) filtraba acá las dudosas débiles de la
+        # zona de ruido. Se sacó junto con la regla de frecuencia del
+        # clasificador (2026-11-30): dudosa ya no depende de la frecuencia.
         return encontradas
 
     def _detectar(self, y, sr, progress_cb, abort_cb) -> List[Vocalizacion]:

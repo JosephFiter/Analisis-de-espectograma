@@ -157,7 +157,7 @@ class _CollapsibleBox(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Ayudantia Itba — " + modo.DESCRIPCION[modo.actual()])
+        self.setWindowTitle("Ayudantia Itba")
         self.resize(1380, 820)
 
         self._audio_engine:  AudioEngine = None
