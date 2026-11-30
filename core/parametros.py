@@ -13,8 +13,10 @@ comentarios de cada constante en `core/descriptores.py`, que explican de dónde
 sale cada número. `Parametros()` sin argumentos reproduce exactamente el
 detector validado.
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Tuple
+
+from core import modo
 
 
 @dataclass(frozen=True)
@@ -248,6 +250,13 @@ class Parametros:
     Medido con todo lo de esa fecha junto: de las 5 Flat de la planilla que
     duran 30 ms o más, 4 salen Flat Gol. La que falta es una llamada débil de
     30 ms a 61 kHz que se mide en 27 ms y con la frecuencia inestable."""
+
+    zona_ruido_min_db: float = field(default_factory=modo.umbral_zona_ruido_db)
+    """Las detecciones en zona de ruido (ver ZONAS_RUIDO_KHZ en
+    core/revision.py) con menos fuerza que esto se descartan; las demás salen
+    como dudosa. Lo fija el modo con que se abre el programa (core/modo.py):
+    0 en modo todo (no se descarta ninguna), 24 dB en modo limpio. No se
+    guarda en la configuración, para que un modo no contagie al otro."""
 
     dudosa_margen_db: float = 0.0
     """Una llamada con armónico pasa a 'dudosa' si el trazo de arriba (2·f0)

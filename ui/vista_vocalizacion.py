@@ -29,7 +29,8 @@ import numpy as np
 import soundfile as sf
 import matplotlib
 
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLabel, QSizePolicy
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+                             QSizePolicy, QComboBox)
 from PyQt5.QtGui import QPixmap, QPainter, QPen, QColor, QFont
 from PyQt5.QtCore import Qt, pyqtSignal
 
@@ -39,8 +40,13 @@ from core.spectrogram_engine import SpectrogramEngine
 from ui import markers
 
 
-# Cuánto audio se muestra a cada lado del instante marcado.
+# Cuánto audio se muestra a cada lado del instante marcado, por defecto.
 MARGEN_S = 0.12
+
+# Anchos que se ofrecen. Los más grandes sirven para ver si lo detectado se
+# repite a los costados: el ruido de fondo sobresale cada tanto a la misma
+# frecuencia, una llamada aparece sola.
+MARGENES_S = ((0.12, '±120 ms'), (0.3, '±300 ms'), (1.0, '±1 s'))
 
 # Rango de la escala de color, en dB sobre el fondo. Los mismos valores con
 # los que se miraron las vocalizaciones durante la calibración.
@@ -60,17 +66,19 @@ class _Lienzo(QWidget):
         self._t_marca = 0.5        # posición relativa del instante anotado
         self._f0_khz = 0.0
         self._arm_khz = 0.0
+        self._margen_s = MARGEN_S
         self.setMinimumSize(420, 280)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setStyleSheet('background:#111;')
 
     def set_datos(self, pix: QPixmap, f_max: float, t_marca: float,
-                  f0_khz: float, arm_khz: float):
+                  f0_khz: float, arm_khz: float, margen_s: float = MARGEN_S):
         self._pix = pix
         self._f_max = f_max
         self._t_marca = t_marca
         self._f0_khz = f0_khz
         self._arm_khz = arm_khz
+        self._margen_s = margen_s
         self.update()
 
     def paintEvent(self, _):
@@ -114,7 +122,7 @@ class _Lienzo(QWidget):
             p.drawLine(izq - 4, y, izq, y)
             p.drawText(4, y + 4, f'{khz:3d}k')
         p.drawText(izq, self.height() - 6,
-                   f'{int(MARGEN_S * 2000)} ms alrededor de la marca')
+                   f'{int(self._margen_s * 2000)} ms alrededor de la marca')
 
 
 class VistaVocalizacion(QWidget):
@@ -129,15 +137,24 @@ class VistaVocalizacion(QWidget):
         self.setMaximumWidth(16_777_215)   # sin tope al redimensionar a mano
         self._par = par
         self._ruta_actual = ''
+        self._caso_actual = None
+        self._margen_s = MARGEN_S
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
 
+        arriba = QHBoxLayout()
         self._titulo = QLabel('—')
         self._titulo.setWordWrap(True)
         self._titulo.setStyleSheet('font-weight:bold; font-size:13px;')
-        lay.addWidget(self._titulo)
+        arriba.addWidget(self._titulo, 1)
+        arriba.addWidget(QLabel('Ancho:'))
+        self._ancho = QComboBox()
+        self._ancho.addItems([t for _, t in MARGENES_S])
+        self._ancho.currentIndexChanged.connect(self._cambiar_ancho)
+        arriba.addWidget(self._ancho)
+        lay.addLayout(arriba)
 
         self._lienzo = _Lienzo()
         lay.addWidget(self._lienzo, 1)
@@ -168,7 +185,8 @@ class VistaVocalizacion(QWidget):
             return False
 
         self._ruta_actual = ruta
-        self._lienzo.set_datos(pix, f_max, 0.5, f0, arm)
+        self._caso_actual = caso
+        self._lienzo.set_datos(pix, f_max, 0.5, f0, arm, self._margen_s)
 
         m, s = divmod(max(0.0, caso.t_s), 60)
         self._titulo.setText(f'{caso.estado.upper()}  ·  {int(m)}:{s:05.2f}'
@@ -198,12 +216,17 @@ class VistaVocalizacion(QWidget):
 
     # ── Interno ─────────────────────────────────────────────────────────────
 
+    def _cambiar_ancho(self, i: int):
+        self._margen_s = MARGENES_S[i][0]
+        if self._caso_actual is not None:
+            self.mostrar(self._ruta_actual, self._caso_actual)
+
     def _render(self, ruta: str, t_s: float):
         """Lee sólo el tramo que hace falta y lo convierte en imagen."""
         info = sf.info(ruta)
         sr = info.samplerate
-        ini = max(0, int((t_s - MARGEN_S) * sr))
-        fin = min(info.frames, int((t_s + MARGEN_S) * sr))
+        ini = max(0, int((t_s - self._margen_s) * sr))
+        fin = min(info.frames, int((t_s + self._margen_s) * sr))
         y, _ = sf.read(ruta, start=ini, stop=fin, dtype='float32')
         if y.ndim > 1:
             y = y.mean(axis=1)

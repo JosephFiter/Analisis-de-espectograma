@@ -28,7 +28,10 @@ sólo si la planilla es exhaustiva — y lo es por intención: quien anotó busc
 marcar todas. Las excepciones comprobadas a mano viven en
 `ANOTACIONES_EXTRA` de `core/planilla.py` y no se cuentan como error.
 """
+import os
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -48,6 +51,14 @@ from core.tipo_detector import DetectorTipos, Vocalizacion
 # la precisión razonable a esperar; con menos se empiezan a perder pares
 # buenos y con más se empiezan a aparear llamadas vecinas.
 TOL_S = 0.30
+
+
+def _detectar_sesion(ruta: str, par: Parametros) -> List[Vocalizacion]:
+    """Lo que corre cada proceso en la comparación en paralelo. Va a nivel de
+    módulo porque en Windows los procesos nuevos sólo pueden llamar funciones
+    que se puedan importar."""
+    y, sr = sf.read(ruta, dtype='float32')
+    return DetectorTipos(par).detectar(y, sr)
 
 
 @dataclass
@@ -74,7 +85,9 @@ class Caso:
         CORRECCIONES_TIPO de core/planilla.py.
         """
         if self.tipo_planilla is None:
-            return 'falso positivo'
+            # Una dudosa que no está en la planilla no es un error todavía:
+            # el detector mismo avisó que hay que mirarla.
+            return 'dudosa' if self.tipo_detectado == DUDOSA else 'falso positivo'
         if self.tipo_detectado is None:
             return 'no encontrada'
         if coincide(self.tipo_detectado, self.tipo_planilla):
@@ -125,11 +138,20 @@ class Resultado:
         return sum(1 for c in self.casos if c.estado == 'dudosa')
 
     @property
+    def dudosas_sin_anotar(self) -> int:
+        """Dudosas que no están en la planilla: pendientes de revisar a mano.
+        No cuentan como falso positivo ni como acierto."""
+        return sum(1 for c in self.casos
+                   if c.tipo_planilla is None and c.estado == 'dudosa')
+
+    @property
     def falsos_positivos(self) -> int:
-        return sum(1 for c in self.casos if c.tipo_planilla is None)
+        return sum(1 for c in self.casos if c.estado == 'falso positivo')
 
     @property
     def detecciones(self) -> int:
+        """Lo que el detector reporta como llamada segura: sin las dudosas
+        sin anotar, que quedan para revisar."""
         return self.encontradas + self.falsos_positivos + self.extras_confirmados
 
     # ── Porcentajes ─────────────────────────────────────────────────────────
@@ -187,16 +209,22 @@ class Resultado:
                 f'({self.recall:.0f}%) · {self.correctas} bien clasificadas '
                 f'({self.acierto_total:.0f}% del total) · '
                 f'{a_revisar} a revisar ({self.tipo_distinto} tipo distinto, '
-                f'{self.dudosas} dudosas) · '
+                f'{self.dudosas} dudosas, {self.dudosas_sin_anotar} de ellas '
+                f'sin anotar) · '
                 f'{self.falsos_positivos} falsos positivos')
 
 
 class Comparador:
     """Corre el detector sobre las sesiones de la planilla y cruza resultados."""
 
-    def __init__(self, par: Parametros = CALIBRADOS, tol_s: float = TOL_S):
+    def __init__(self, par: Parametros = CALIBRADOS, tol_s: float = TOL_S,
+                 procesos: Optional[int] = None):
         self.par = par
         self.tol_s = tol_s
+        # Cuántas sesiones se procesan a la vez. Por defecto, todos los
+        # núcleos menos uno, para que el programa siga respondiendo. Con 1 se
+        # procesa de a una, como antes.
+        self.procesos = procesos if procesos else max(1, (os.cpu_count() or 2) - 1)
 
     def comparar(
         self,
@@ -226,22 +254,62 @@ class Comparador:
         con_audio = sorted(s for s in por_sesion if rutas.get(s))
         res.sesiones = con_audio
 
-        detector = DetectorTipos(self.par)
-        for i, sid in enumerate(con_audio):
-            if abortar_cb and abortar_cb():
-                break
-            if progreso_cb:
-                progreso_cb(int(100 * i / max(len(con_audio), 1)), sid)
+        detectadas = None
+        if self.procesos > 1 and len(con_audio) > 1:
+            try:
+                detectadas = self._detectar_en_paralelo(
+                    con_audio, rutas, progreso_cb, abortar_cb)
+            except (OSError, RuntimeError, BrokenProcessPool):
+                detectadas = None    # se sigue de a una, como antes
 
-            ruta = rutas[sid]
-            y, sr = sf.read(ruta, dtype='float32')
-            detectadas = detector.detectar(y, sr, abort_cb=abortar_cb)
-            self._cruzar(res, sid, ruta, por_sesion[sid], detectadas)
+        if detectadas is None:
+            detectadas = {}
+            detector = DetectorTipos(self.par)
+            for i, sid in enumerate(con_audio):
+                if abortar_cb and abortar_cb():
+                    break
+                if progreso_cb:
+                    progreso_cb(int(100 * i / max(len(con_audio), 1)), sid)
+                y, sr = sf.read(rutas[sid], dtype='float32')
+                detectadas[sid] = detector.detectar(y, sr, abort_cb=abortar_cb)
+
+        # El cruce va siempre en el mismo orden, termine primero la sesión
+        # que termine: así el resultado no depende de cuántos procesos hubo.
+        for sid in con_audio:
+            if sid in detectadas:
+                self._cruzar(res, sid, rutas[sid], por_sesion[sid],
+                             detectadas[sid])
 
         if progreso_cb:
             progreso_cb(100, 'listo')
         res.casos.sort(key=lambda c: (c.sesion, c.t_s))
         return res
+
+    def _detectar_en_paralelo(self, sesiones, rutas, progreso_cb, abortar_cb):
+        """
+        Corre el detector sobre varias sesiones a la vez, una por proceso.
+
+        Cada sesión es independiente de las demás, así que repartirlas entre
+        los núcleos de la máquina no cambia nada del resultado, sólo el tiempo.
+        Si se pide cortar, se cancelan las que no empezaron; las que ya están
+        corriendo terminan su audio (unos segundos) en segundo plano.
+        """
+        ex = ProcessPoolExecutor(max_workers=min(self.procesos, len(sesiones)))
+        salida = {}
+        try:
+            futuros = {ex.submit(_detectar_sesion, rutas[sid], self.par): sid
+                       for sid in sesiones}
+            for hechas, fut in enumerate(as_completed(futuros), 1):
+                if abortar_cb and abortar_cb():
+                    break
+                sid = futuros[fut]
+                salida[sid] = fut.result()
+                if progreso_cb:
+                    progreso_cb(int(100 * hechas / len(sesiones)),
+                                f'{hechas}/{len(sesiones)} · {sid}')
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
+        return salida
 
     # ── Interno ─────────────────────────────────────────────────────────────
 

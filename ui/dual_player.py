@@ -20,6 +20,7 @@ from PyQt5.QtCore import Qt, QTimer, QRect, QPoint, pyqtSignal
 from core.spectrogram_engine import SpectrogramEngine
 from core.usv_detector import USVEvent
 from ui import markers
+from ui.leyenda import Leyenda
 from ui.markers import (COLOR_AUTO, COLOR_FUERTE, COLOR_MANUAL,
                         MANUAL_COLORS, draw_marker)
 
@@ -542,6 +543,7 @@ class SpecPlayerWindow(QWidget):
         self._spec_widget.set_spectrogram(qimage, spec_times, spec_freqs)
 
         layout.addWidget(self._spec_widget)
+        layout.addWidget(Leyenda())
         layout.addLayout(self._build_toolbar())
 
         self._spec_widget.viewChanged.connect(self._update_info)

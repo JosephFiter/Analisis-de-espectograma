@@ -31,9 +31,10 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from core.clasificador import FLAT_GOL, Resultado, clasificar
+from core.clasificador import DUDOSA, FLAT_GOL, Resultado, clasificar
 from core.descriptores import HOP, Analizador, Descriptores
 from core.parametros import CALIBRADOS, Parametros
+from core.revision import en_zona_ruido
 
 
 # Los umbrales están en core/parametros.py, con la medición que justifica
@@ -118,6 +119,28 @@ class DetectorTipos:
         if self.par.f0_min_hz >= sr / 2.0 or len(y) < 4096:
             return []
 
+        # El espectrograma de cada bloque se calcula una sola vez y se reusa
+        # en las tres pasadas del umbral adaptativo (la primera, la medición
+        # del ruido y la segunda): las tres lo pedían con los mismos datos y
+        # el Analizador no se modifica después de armarlo. Era el 75% del
+        # tiempo. Se descarta al terminar, para no retener memoria.
+        self._cache_bloques = {}
+        try:
+            encontradas = self._detectar(y, sr, progress_cb, abort_cb)
+        finally:
+            self._cache_bloques = {}
+
+        # Modo limpio: fuera las dudosas débiles de la zona de ruido. Se
+        # filtra recién al final, y no al clasificar, para que la medición
+        # del ruido del umbral adaptativo sea la misma en los dos modos.
+        minimo = self.par.zona_ruido_min_db
+        if minimo > 0:
+            encontradas = [v for v in encontradas
+                           if not (v.tipo == DUDOSA and en_zona_ruido(v.f0_khz)
+                                   and v.snr_db < minimo)]
+        return encontradas
+
+    def _detectar(self, y, sr, progress_cb, abort_cb) -> List[Vocalizacion]:
         k = self.par.umbral_desvios
         adaptativo = np.isfinite(k) and k > 0
         if not adaptativo:
@@ -139,6 +162,16 @@ class DetectorTipos:
                             55, 100)
 
     # ── Interno ─────────────────────────────────────────────────────────────
+
+    def _analizador(self, y: np.ndarray, sr: int, ini: int, fin: int) -> Analizador:
+        """El Analizador del bloque [ini, fin), calculado una sola vez por audio."""
+        cache = getattr(self, '_cache_bloques', None)
+        if cache is None:
+            return Analizador(y[ini:fin], sr, ini / float(sr), par=self.par)
+        if (ini, fin) not in cache:
+            cache[(ini, fin)] = Analizador(y[ini:fin], sr, ini / float(sr),
+                                           par=self.par)
+        return cache[(ini, fin)]
 
     def _bloques(self, total: int, sr: int):
         """(inicio con solape, fin, inicio sin solape) de cada bloque."""
@@ -162,8 +195,9 @@ class DetectorTipos:
         for ini, fin, _ in self._bloques(total, sr):
             if abort_cb and abort_cb():
                 return []
+            an = self._analizador(y, sr, ini, fin) if fin - ini >= 4096 else None
             encontradas.extend(self._detectar_bloque(
-                y[ini:fin], sr, ini / float(sr), umbrales))
+                y[ini:fin], sr, ini / float(sr), umbrales, an=an))
             if progress_cb:
                 progress_cb(min(99, p0 + int((p1 - p0) * fin / total)))
 
@@ -203,7 +237,7 @@ class DetectorTipos:
                 return None
             if fin - ini < 4096:
                 continue
-            an = Analizador(y[ini:fin], sr, ini / float(sr), par=par)
+            an = self._analizador(y, sr, ini, fin)
             zona, n = self._zonas(an._f_banda)
             if picos is None:
                 picos = [[] for _ in range(n)]
@@ -229,13 +263,15 @@ class DetectorTipos:
         return umbrales
 
     def _detectar_bloque(self, y: np.ndarray, sr: int, t0: float,
-                         umbrales: Optional[np.ndarray] = None
+                         umbrales: Optional[np.ndarray] = None,
+                         an: Optional[Analizador] = None
                          ) -> List[Vocalizacion]:
         if len(y) < 4096:
             return []
 
         par = self.par
-        an = Analizador(y, sr, t0, par=par)
+        if an is None:
+            an = Analizador(y, sr, t0, par=par)
         snr, f_pico, conc, broad, ruido_bajo = an.perfil()
 
         if umbrales is None:

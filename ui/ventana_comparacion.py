@@ -18,13 +18,15 @@ from typing import Optional
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QComboBox, QGroupBox, QGridLayout,
-    QAbstractItemView, QSplitter,
+    QAbstractItemView, QSplitter, QShortcut,
 )
-from PyQt5.QtGui import QColor, QFont
+from PyQt5.QtGui import QColor, QFont, QKeySequence
 from PyQt5.QtCore import Qt, pyqtSignal
 
 from core.clasificador import TIPOS, TIPOS_DETECTOR
 from core.comparador import Resultado
+from core import revision as rev
+from core import modo
 from ui import markers
 from ui.vista_vocalizacion import VistaVocalizacion
 
@@ -44,11 +46,31 @@ _COLOR_ESTADO = {
 # sobre lugar. 'Por qué' es la que estira y se queda con lo que reste.
 _COLUMNAS = [
     ('Estado', 115), ('Sesión', 185), ('Momento', 80), ('Planilla', 90),
-    ('Detector', 90), ('Duración', 85), ('f0', 85), ('SNR', 75),
-    ('Por qué', 0), ('Fila Excel', 80),
+    ('Detector', 90), ('Revisión', 125), ('Duración', 85), ('f0', 85),
+    ('SNR', 75), ('Por qué', 0), ('Fila Excel', 80),
 ]
 _TITULOS = [c for c, _ in _COLUMNAS]
 _COL_ESTIRA = _TITULOS.index('Por qué')
+_COL_REVISION = _TITULOS.index('Revisión')
+
+# Cómo se ve cada veredicto en la tabla.
+_TEXTO_VEREDICTO = {
+    rev.ES_LLAMADA: ('✓ es llamada', QColor(90, 196, 122)),
+    rev.ES_RUIDO: ('✗ es ruido', QColor(224, 122, 122)),
+    rev.NO_SE: ('? no sé', QColor(232, 168, 90)),
+}
+_TEXTO_ZONA = ('⚠ zona de ruido', QColor(200, 170, 60))
+
+# Filtro de revisión: (texto, condición sobre (veredicto, en_zona)).
+_FILTROS_REVISION = [
+    ('Todas', lambda v, z: True),
+    ('En zona de ruido', lambda v, z: z),
+    ('Zona de ruido sin revisar', lambda v, z: z and not v),
+    ('Ya revisadas', lambda v, z: bool(v)),
+    ('Marcadas: es llamada', lambda v, z: v == rev.ES_LLAMADA),
+    ('Marcadas: es ruido', lambda v, z: v == rev.ES_RUIDO),
+    ('Marcadas: no sé', lambda v, z: v == rev.NO_SE),
+]
 
 
 # Cómo se ofrece en los filtros "no hay nada de ese lado".
@@ -73,14 +95,16 @@ class VentanaComparacion(QWidget):
         # ventana independiente de verdad — con su lugar en la barra de
         # tareas, y que se puede mandar atrás de la principal.
         super().__init__(None, Qt.Window)
-        self.setWindowTitle('Comparación contra la planilla — ' +
-                            resultado.resumen())
+        self.setWindowTitle('Comparación contra la planilla — '
+                            + modo.DESCRIPCION[modo.actual()] + ' — '
+                            + resultado.resumen())
         self.resize(1180, 780)
         self.setMinimumSize(760, 480)
         self._res = resultado
         self._rutas = rutas            # sesion.id -> ruta del wav
         self._filas = []               # Caso de cada fila visible
         self._vista = None             # ventanita con el espectrograma
+        self._revision = rev.Revision()    # marcas hechas a mano, del Excel
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
@@ -97,6 +121,7 @@ class VentanaComparacion(QWidget):
         vl.setContentsMargins(0, 0, 0, 0)
         vl.setSpacing(6)
         vl.addLayout(self._fila_filtros())
+        vl.addLayout(self._fila_revision())
         vl.addWidget(self._tabla(), 1)
         self._split.addWidget(abajo)
         self._split.setStretchFactor(0, 0)
@@ -108,6 +133,11 @@ class VentanaComparacion(QWidget):
         self._aplicar_filtro()
 
     def closeEvent(self, event):
+        if self._revision.pendiente:
+            try:
+                self._revision.guardar()
+            except OSError:
+                pass    # ya se avisó en la barra al marcar; no se puede más
         if self._vista is not None:
             self._vista.close()
         self.closed.emit()
@@ -146,7 +176,8 @@ class VentanaComparacion(QWidget):
         bloque(f'{r.acierto_de_tipo:.0f}%', 'tipo correcto',
                f'{r.correctas} de {r.encontradas} encontradas', '#b89cf0')
         bloque(f'{r.tipo_distinto + r.dudosas}', 'a revisar',
-               f'{r.tipo_distinto} tipo distinto · {r.dudosas} dudosas',
+               f'{r.tipo_distinto} tipo distinto · {r.dudosas} dudosas '
+               f'({r.dudosas_sin_anotar} sin anotar)',
                '#5aaac8')
         bloque(f'{r.precision:.0f}%', 'de lo que reporta es real',
                f'{r.encontradas} de {r.detecciones} detecciones', '#e8a85a')
@@ -232,11 +263,70 @@ class VentanaComparacion(QWidget):
         self._filtro_detector.currentIndexChanged.connect(self._aplicar_filtro)
         fila.addWidget(self._filtro_detector)
 
+        fila.addWidget(QLabel('   Revisión:'))
+        self._filtro_revision = QComboBox()
+        self._filtro_revision.addItems([t for t, _ in _FILTROS_REVISION])
+        self._filtro_revision.currentIndexChanged.connect(self._aplicar_filtro)
+        fila.addWidget(self._filtro_revision)
+
         fila.addStretch()
         self._cuenta = QLabel('')
         self._cuenta.setStyleSheet('color:#999;')
         fila.addWidget(self._cuenta)
         return fila
+
+    def _fila_revision(self) -> QHBoxLayout:
+        """
+        Botones para marcar a mano si una detección es llamada o ruido.
+
+        Al marcar se pasa sola a la fila siguiente: la idea es recorrer una
+        lista larga mirando la ventanita del espectrograma y apretando una
+        tecla por fila. Las marcas se guardan en el Excel en cada clic, para
+        no perder nada si el programa se cierra.
+        """
+        fila = QHBoxLayout()
+        titulo = QLabel('Marcar la fila elegida:')
+        titulo.setStyleSheet('font-weight:bold;')
+        fila.addWidget(titulo)
+
+        botones = [
+            (f'✓ {rev.ES_LLAMADA}  (L)', rev.ES_LLAMADA, 'L', '#2e5c3a'),
+            (f'✗ {rev.ES_RUIDO}  (R)', rev.ES_RUIDO, 'R', '#6a2e2e'),
+            (f'? {rev.NO_SE}  (N)', rev.NO_SE, 'N', '#6a5a2e'),
+            ('Borrar marca  (Supr)', '', 'Delete', '#3a3a44'),
+        ]
+        for texto, veredicto, tecla, fondo in botones:
+            b = QPushButton(texto)
+            b.setStyleSheet(f'background:{fondo}; padding:4px 10px;')
+            b.clicked.connect(lambda _, v=veredicto: self._marcar(v))
+            fila.addWidget(b)
+            # El atajo vale en toda la ventana, también con la tabla enfocada.
+            atajo = QShortcut(QKeySequence(tecla), self)
+            atajo.setContext(Qt.WindowShortcut)
+            atajo.activated.connect(lambda v=veredicto: self._marcar(v))
+
+        fila.addStretch()
+        self._estado_revision = QLabel('')
+        self._estado_revision.setStyleSheet('color:#999;')
+        fila.addWidget(self._estado_revision)
+        self._actualizar_estado_revision()
+        return fila
+
+    def _actualizar_estado_revision(self, error: str = ''):
+        if error:
+            self._estado_revision.setText(error)
+            self._estado_revision.setStyleSheet('color:#e07a7a;')
+            return
+        if self._revision.error_lectura:
+            self._estado_revision.setText(
+                'No se pudo leer el Excel de revisión: '
+                f'{self._revision.error_lectura}')
+            self._estado_revision.setStyleSheet('color:#e07a7a;')
+            return
+        self._estado_revision.setText(
+            f'{self._revision.total()} marcadas · se guardan en '
+            f'registros/{os.path.basename(self._revision.archivo)}')
+        self._estado_revision.setStyleSheet('color:#999;')
 
     def _tabla(self) -> QTableWidget:
         self._tab = QTableWidget(0, len(_COLUMNAS))
@@ -269,9 +359,13 @@ class VentanaComparacion(QWidget):
         sesion = self._filtro_sesion.currentText()
         en_planilla = self._filtro_planilla.currentText()
         en_detector = self._filtro_detector.currentText()
+        cond_revision = _FILTROS_REVISION[self._filtro_revision.currentIndex()][1]
 
         def pasa(c):
             if sesion != 'Todas' and c.sesion != sesion:
+                return False
+            if not cond_revision(self._revision.veredicto(c.sesion, c.t_s),
+                                 self._en_zona(c)):
                 return False
             if en_planilla != 'Todas' and \
                     (c.tipo_planilla or _NINGUNO_PLANILLA) != en_planilla:
@@ -297,6 +391,7 @@ class VentanaComparacion(QWidget):
             valores = [
                 c.estado, c.sesion, _mmss(c.t_s),
                 c.tipo_planilla or '—', c.tipo_detectado or '—',
+                '',     # Revisión: lo completa _pintar_revision
                 f'{c.duracion_ms:.1f} ms' if c.duracion_ms else '—',
                 f'{c.f0_khz:.1f} kHz' if c.f0_khz else '—',
                 f'{c.snr_db:.1f} dB' if c.snr_db else '—',
@@ -311,11 +406,57 @@ class VentanaComparacion(QWidget):
                     # El motivo completo, por si no entra en la columna.
                     it.setToolTip(v)
                 self._tab.setItem(f, col, it)
+            self._pintar_revision(f)
 
         self._cuenta.setText(
             f'{len(self._filas)} fila(s)  ·  clic para ver el espectrograma, '
             'doble clic para abrirla en las ventanas del programa, con tus ajustes')
         self._cuenta.setStyleSheet('color:#999;')
+
+    # ── Revisión ────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _en_zona(c) -> bool:
+        """Sólo cuenta lo que detectó el detector: una no encontrada no tiene f0."""
+        return bool(c.tipo_detectado and c.f0_khz and rev.en_zona_ruido(c.f0_khz))
+
+    def _pintar_revision(self, fila: int):
+        c = self._filas[fila]
+        v = self._revision.veredicto(c.sesion, c.t_s)
+        if v:
+            texto, color = _TEXTO_VEREDICTO.get(v, (v, QColor('#ccc')))
+        elif self._en_zona(c):
+            texto, color = _TEXTO_ZONA
+        else:
+            texto, color = '', QColor('#ccc')
+        it = QTableWidgetItem(texto)
+        it.setForeground(color)
+        if self._en_zona(c):
+            zonas = ' y '.join(f'{lo:g}-{hi:g}' for lo, hi in rev.ZONAS_RUIDO_KHZ)
+            it.setToolTip(f'La frecuencia cae en una franja de ruido ({zonas} kHz): '
+                          'conviene mirarla antes de darla por buena.')
+        self._tab.setItem(fila, _COL_REVISION, it)
+
+    def _marcar(self, veredicto: str):
+        """Marca la fila elegida, guarda el Excel y pasa a la siguiente."""
+        fila = self._tab.currentRow()
+        caso = self._caso_actual()
+        if caso is None:
+            self._actualizar_estado_revision('Elegí una fila primero.')
+            return
+        self._revision.marcar(caso, veredicto)
+        try:
+            self._revision.guardar()
+            self._actualizar_estado_revision()
+        except OSError:
+            self._actualizar_estado_revision(
+                'No se pudo guardar: el Excel de revisión está abierto en otro '
+                'programa. Cerralo; la marca se guarda en la próxima.')
+        self._pintar_revision(fila)
+        # Se avanza aunque la fila ya no cumpla el filtro: la tabla se vuelve
+        # a filtrar recién cuando se cambia un filtro, para no perder el lugar.
+        if veredicto and fila + 1 < self._tab.rowCount():
+            self._tab.selectRow(fila + 1)
 
     # ── Acciones ────────────────────────────────────────────────────────────
 

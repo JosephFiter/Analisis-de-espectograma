@@ -4,6 +4,11 @@ import os
 # Ensure project root is on sys.path so sub-packages resolve correctly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# El modo (--todo o --limpio, ver core/modo.py) tiene que quedar fijado antes
+# de importar el resto: los parámetros por defecto se arman al importarse.
+from core import modo
+modo.elegir_desde_argumentos(sys.argv)
+
 from PyQt5.QtWidgets import QApplication
 from PyQt5.QtGui import QPalette, QColor
 from PyQt5.QtCore import Qt
@@ -52,4 +57,9 @@ def main():
 
 
 if __name__ == "__main__":
+    # La comparación contra la planilla reparte los audios entre varios
+    # procesos. En el ejecutable armado con PyInstaller, sin esto cada
+    # proceso nuevo volvería a abrir el programa entero.
+    import multiprocessing
+    multiprocessing.freeze_support()
     main()

@@ -35,6 +35,8 @@ from workers.validacion_worker import ValidacionWorker
 from core.tipo_detector import Vocalizacion
 from ui.dual_player import VideoPlayerWindow, SpecPlayerWindow, capture_windows
 from ui import markers
+from ui.leyenda import Leyenda
+from core import modo
 
 from ui.spectrogram_preview import SpectrogramPreview
 from ui.parametros_panel import ParametrosPanel
@@ -155,7 +157,7 @@ class _CollapsibleBox(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Ayudantia Itba")
+        self.setWindowTitle("Ayudantia Itba — " + modo.DESCRIPCION[modo.actual()])
         self.resize(1380, 820)
 
         self._audio_engine:  AudioEngine = None
@@ -461,8 +463,16 @@ class MainWindow(QMainWindow):
         # ── Right panel: spectrogram preview widget ────────────────────────
         self._preview = SpectrogramPreview()
 
+        # Debajo del espectrograma, qué es cada color de flechita.
+        derecha = QWidget()
+        dl = QVBoxLayout(derecha)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(2)
+        dl.addWidget(self._preview, 1)
+        dl.addWidget(Leyenda())
+
         root.addWidget(scroll)
-        root.addWidget(self._preview)
+        root.addWidget(derecha)
 
     # ── Tipos de captura manual ────────────────────────────────────────────────
 

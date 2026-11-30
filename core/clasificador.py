@@ -30,6 +30,9 @@ from typing import Optional
 
 from core.descriptores import Descriptores
 from core.parametros import CALIBRADOS, Parametros
+from core.revision import ZONAS_RUIDO_KHZ, en_zona_ruido
+
+_ZONAS_TEXTO = ' y '.join(f'{lo:g}-{hi:g}' for lo, hi in ZONAS_RUIDO_KHZ)
 
 
 # Los cuatro tipos tal como los anotó la cátedra.
@@ -107,6 +110,15 @@ def clasificar(d: Optional[Descriptores],
     """
     if d is None or d.n_frames < 3:
         return None
+
+    # Frecuencia en una franja de ruido de fondo: no se descarta, pero queda
+    # como dudosa para revisar a mano. Ahí cae más de la mitad de lo que el
+    # detector reporta y no está en la planilla, y una de cada diez llamadas
+    # reales: no se puede decidir solo. Ver ZONAS_RUIDO_KHZ en core/revision.py.
+    if en_zona_ruido(d.f0_mediana_khz):
+        return Resultado(DUDOSA,
+                         f'frecuencia {d.f0_mediana_khz:.1f} kHz, en zona de '
+                         f'ruido ({_ZONAS_TEXTO} kHz): revisar a mano')
 
     # El armónico que cuenta es el propio de la llamada: el que no se repite
     # a los costados (ver control_arm_hasta_ms en core/parametros.py).

@@ -74,6 +74,10 @@ def cargar() -> ConfigValidacion:
     # JSON editado a mano no debería tumbar el programa.
     limpios = {}
     for k, v in guardados.items():
+        # El umbral de la zona de ruido lo decide el modo con que se abrió
+        # el programa (core/modo.py), no lo que quedó guardado de otra vez.
+        if k == 'zona_ruido_min_db':
+            continue
         if k in campos:
             try:
                 limpios[k] = float(v)

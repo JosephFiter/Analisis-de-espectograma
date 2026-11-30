@@ -49,6 +49,17 @@ python main.py
 
 Cada vez que se sube algo a `main`, GitHub arma también un `.exe` (ver *Releases* del repositorio) que se puede usar sin instalar Python.
 
+### Dos modos: `--todo` y `--limpio`
+
+Lo que el detector encuentra en las franjas de ruido de fondo (40-44 y 64-66 kHz) sale como **dudosa**, para revisar a mano. Hay dos maneras de abrir el programa, según qué se quiera ver:
+
+```powershell
+python main.py            # modo TODO (el de siempre): todas las dudosas de la zona de ruido
+python main.py --limpio   # modo LIMPIO: descarta las de menos de 24 dB en esa zona
+```
+
+Con el `.exe` es igual: `AnalisisEspectrograma.exe --limpio`. El modo activo se ve en el título de la ventana y no se guarda: la próxima vez que se abre sin `--limpio`, vuelve al modo TODO. Detalle y números en `core/modo.py`.
+
 ---
 
 ## Uso paso a paso
