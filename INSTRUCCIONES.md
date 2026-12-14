@@ -154,7 +154,8 @@ La ventana de resultados muestra:
 | `analisis/` | Scripts de calibración que se corren desde la terminal (ver abajo). |
 | `config/` | Configuración guardada: tipos de captura y rutas y umbrales del Paso 4. |
 | `docs/` | Presentaciones, consultas a la cátedra y material de apoyo. |
-| `registros/` | CSV que genera el programa (detecciones, marcas, comparaciones). No se sube a git. |
+| `registros/` | CSV que genera el programa (detecciones, marcas, comparaciones) y `revision_detecciones.xlsx`, las marcas de revisión a mano de la ventana de comparación. No se sube a git. |
+| `extracciones/` | Las vocalizaciones en WAV que saca `analisis.extraer_vocalizaciones` (ver *Scripts de análisis*). Los WAV no se suben a git. |
 | `capturas/` | Imágenes de las marcas manuales. No se sube a git. |
 | `mandarANotebook/` | Copia de planillas y audios para usar el Paso 4 en otra PC. No se sube a git. |
 
@@ -170,10 +171,46 @@ Se corren con el entorno activado, desde la carpeta del proyecto:
 | `python -m analisis.evaluar` | Mide el clasificador sobre ese dataset (separando sesiones de calibración y de prueba). |
 | `python -m analisis.calibrar` | Busca los cortes del clasificador sobre las sesiones de calibración. |
 | `python -m analisis.preparar_notebook` | Muestra qué copiaría a `mandarANotebook/` para llevar el Paso 4 a otra PC; con `--copiar` lo copia. |
+| `python -m analisis.extraer_vocalizaciones` | Saca en WAV, sin ruido, las vocalizaciones que el detector clasifica bien, para reproducirlas con un parlante ultrasónico. Ver abajo. |
 
 Estos scripts buscan las planillas en una carpeta `excel/` y los audios en `audios/`, las dos en la raíz del proyecto. Si en tu PC los datos están en otro lado (por ejemplo en `mandarANotebook/`), dan error de "no se encuentra la ruta".
 
 Para medir el detector completo, usá el **Paso 4** del programa, que es lo más actualizado.
+
+### Extraer vocalizaciones limpias en WAV (para el parlante ultrasónico)
+
+Toma las vocalizaciones que el detector encuentra **y** clasifica igual que la planilla, y guarda cada una en su propio WAV, sin el ruido de la grabación. Tarda poco más de un minuto, porque primero corre la comparación contra la planilla para saber cuáles están bien.
+
+```powershell
+python -m analisis.extraer_vocalizaciones                          # las Flat Gol (por defecto)
+python -m analisis.extraer_vocalizaciones --tipo Flat
+python -m analisis.extraer_vocalizaciones --tipo FM
+python -m analisis.extraer_vocalizaciones --tipo harmonic --max 20 # sólo las 20 más largas
+python -m analisis.extraer_vocalizaciones --tipo Flat --min-ms 20  # sólo las que duran más de 20 ms
+python -m analisis.extraer_vocalizaciones --tipo todas
+```
+
+Deja todo en `extracciones/<tipo>/` (cada vez que se corre, esa carpeta se borra y se vuelve a armar):
+
+| Qué | Para qué |
+|---|---|
+| `limpia/` | **El sonido real de la rata, sin nada más.** Se conserva sólo una franja angosta que sigue la línea de la llamada (y su armónico, si tiene); se borra el ruido grave, el moteado de ~97 kHz y lo que hay antes y después. |
+| `sintetica/` | **La llamada generada de cero**, con la misma frecuencia y el mismo volumen a lo largo del tiempo que la original. Ruido cero: no trae nada de la grabación. Es lo que se suele usar para reproducir con parlante. |
+| `original/` | El recorte tal cual, con ruido, para comparar. |
+| `para_escuchar/` | Las tres versiones **10 veces más lentas**: bajan de ~45 kHz a ~4.5 kHz y se escuchan con auriculares. Sirven para elegir cuáles usar, **no** para el parlante. |
+| `todas_juntas_*.wav` | Todas las del tipo una atrás de otra, separadas por 0.3 s de silencio. |
+| `indice.csv` | De qué sesión, momento y fila del Excel sale cada archivo; duración según el detector y duración de la versión limpia. |
+| `comparacion.png` | Espectrograma de original / limpia / sintética de cada una (hasta 8). **Miralo antes de usarlas.** |
+
+Para tener en cuenta:
+
+- **Los WAV para el parlante son los de `limpia/` y `sintetica/`**, a 250 kHz, 16 bits, todos al mismo pico (−1 dBFS).
+- **Hace falta una placa o un reproductor que maneje 250 kHz.** Una placa de sonido común (44.1 / 48 kHz) no puede reproducir 45 kHz. Si el equipo llega sólo a 192 kHz, hay que convertir los archivos a 192 kHz (las fundamentales, de 35 a 52 kHz, entran igual).
+- **El volumen real (dB SPL)** depende del parlante y del amplificador: si importa, se calibra con un micrófono de medición.
+- **Las llamadas muy débiles pueden salir recortadas**: el script avisa cuando la versión limpia quedó bastante más corta que lo que midió el detector (en `indice.csv` están las dos duraciones). Esas conviene no usarlas. De las 7 Flat Gol, la de la fila 254 (21 dB) es la única así.
+- **Promediar varias llamadas no sirve**: cada una tiene la frecuencia un poco distinta y las ondas no arrancan sincronizadas, así que al sumarlas se cancelan.
+- Las harmonic incluyen el armónico, pero esas no se revisaron a ojo todavía: mirá el `comparacion.png` antes de usarlas.
+- Los WAV no se suben a git (`*.wav` está en `.gitignore`).
 
 ---
 
