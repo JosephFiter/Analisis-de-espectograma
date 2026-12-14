@@ -75,6 +75,18 @@ class Caso:
     motivo: str = ''
     fila_excel: Optional[int] = None
     t_detectado: Optional[float] = None   # dónde empieza la detección, si la hay
+    # La duración que anotó la planilla (Duration_aprox), si la anotó. Sirve
+    # para filtrar por duración las que el detector no encontró, que no
+    # tienen duración medida.
+    duracion_planilla_ms: Optional[float] = None
+
+    @property
+    def duracion_para_filtrar(self) -> Optional[float]:
+        """La medida por el detector si la hay; si no, la de la planilla."""
+        if self.duracion_ms:
+            return self.duracion_ms
+        d = self.duracion_planilla_ms
+        return d if d is not None and d == d else None    # d == d: no es NaN
 
     @property
     def estado(self) -> str:
@@ -338,7 +350,7 @@ class Comparador:
                 res.casos.append(Caso(
                     sesion=sid, archivo=archivo, t_s=a.t_s,
                     tipo_planilla=tipo_real, tipo_detectado=None,
-                    fila_excel=a.fila))
+                    fila_excel=a.fila, duracion_planilla_ms=a.duracion_ms))
                 continue
             _, i = min(cerca)
             usadas.add(i)
@@ -347,7 +359,8 @@ class Comparador:
                 sesion=sid, archivo=archivo, t_s=a.t_s,
                 tipo_planilla=tipo_real, tipo_detectado=d.tipo,
                 duracion_ms=d.duracion_ms, f0_khz=d.f0_khz, snr_db=d.snr_db,
-                motivo=d.motivo, fila_excel=a.fila, t_detectado=d.inicio_s))
+                motivo=d.motivo, fila_excel=a.fila, t_detectado=d.inicio_s,
+                duracion_planilla_ms=a.duracion_ms))
 
         # Lo que el detector reportó y no se apareó con nada.
         tolerados = [e['t_s'] for e in ANOTACIONES_EXTRA

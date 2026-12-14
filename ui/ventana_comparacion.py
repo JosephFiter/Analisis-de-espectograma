@@ -18,7 +18,7 @@ from typing import Optional
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QComboBox, QGroupBox, QGridLayout,
-    QAbstractItemView, QSplitter, QShortcut,
+    QAbstractItemView, QSplitter, QShortcut, QSpinBox,
 )
 from PyQt5.QtGui import QColor, QFont, QKeySequence
 from PyQt5.QtCore import Qt, pyqtSignal
@@ -46,7 +46,7 @@ _COLOR_ESTADO = {
 # sobre lugar. 'Por qué' es la que estira y se queda con lo que reste.
 _COLUMNAS = [
     ('Estado', 115), ('Sesión', 185), ('Momento', 80), ('Planilla', 90),
-    ('Detector', 90), ('Revisión', 125), ('Duración', 85), ('f0', 85),
+    ('Detector', 90), ('Revisión', 125), ('Duración', 120), ('f0', 85),
     ('SNR', 75), ('Por qué', 0), ('Fila Excel', 80),
 ]
 _TITULOS = [c for c, _ in _COLUMNAS]
@@ -57,6 +57,7 @@ _COL_REVISION = _TITULOS.index('Revisión')
 _TEXTO_VEREDICTO = {
     rev.ES_LLAMADA: ('✓ es llamada', QColor(90, 196, 122)),
     rev.ES_RUIDO: ('✗ es ruido', QColor(224, 122, 122)),
+    rev.TIPO_INCORRECTO: ('⇄ tipo incorrecto', QColor(120, 170, 235)),
     rev.NO_SE: ('? no sé', QColor(232, 168, 90)),
 }
 _TEXTO_ZONA = ('⚠ zona de ruido', QColor(200, 170, 60))
@@ -69,6 +70,7 @@ _FILTROS_REVISION = [
     ('Ya revisadas', lambda v, z: bool(v)),
     ('Marcadas: es llamada', lambda v, z: v == rev.ES_LLAMADA),
     ('Marcadas: es ruido', lambda v, z: v == rev.ES_RUIDO),
+    ('Marcadas: tipo incorrecto', lambda v, z: v == rev.TIPO_INCORRECTO),
     ('Marcadas: no sé', lambda v, z: v == rev.NO_SE),
 ]
 
@@ -81,6 +83,17 @@ _NINGUNO_DETECTOR = '(no la encontró)'
 def _mmss(t: float) -> str:
     m, s = divmod(max(0.0, t), 60)
     return f'{int(m)}:{s:05.2f}'
+
+
+def _texto_duracion(c) -> str:
+    """La duración medida; si el detector no la encontró, la de la planilla,
+    aclarado, porque es la que usa el filtro de duración."""
+    if c.duracion_ms:
+        return f'{c.duracion_ms:.1f} ms'
+    d = c.duracion_planilla_ms
+    if d is not None and d == d:
+        return f'{d:.0f} ms (planilla)'
+    return '—'
 
 
 class VentanaComparacion(QWidget):
@@ -272,6 +285,21 @@ class VentanaComparacion(QWidget):
         self._filtro_revision.currentIndexChanged.connect(self._aplicar_filtro)
         fila.addWidget(self._filtro_revision)
 
+        # Duración mínima. Usa la medida por el detector; en las que no
+        # encontró, la que anotó la planilla (ver Caso.duracion_para_filtrar).
+        fila.addWidget(QLabel('   Dura más de:'))
+        self._filtro_duracion = QSpinBox()
+        self._filtro_duracion.setRange(0, 1000)
+        self._filtro_duracion.setSingleStep(5)
+        self._filtro_duracion.setSuffix(' ms')
+        self._filtro_duracion.setSpecialValueText('sin filtro')   # el 0
+        self._filtro_duracion.setToolTip(
+            'Muestra sólo las vocalizaciones que duran más que esto. Se usa la '
+            'duración medida por el detector; en las que no encontró, la que '
+            'anotó la planilla. 0 = sin filtro.')
+        self._filtro_duracion.valueChanged.connect(self._aplicar_filtro)
+        fila.addWidget(self._filtro_duracion)
+
         fila.addStretch()
         self._cuenta = QLabel('')
         self._cuenta.setStyleSheet('color:#999;')
@@ -295,6 +323,8 @@ class VentanaComparacion(QWidget):
         botones = [
             (f'✓ {rev.ES_LLAMADA}  (L)', rev.ES_LLAMADA, 'L', '#2e5c3a'),
             (f'✗ {rev.ES_RUIDO}  (R)', rev.ES_RUIDO, 'R', '#6a2e2e'),
+            # Es llamada, pero el detector le puso mal el tipo.
+            (f'⇄ {rev.TIPO_INCORRECTO}  (T)', rev.TIPO_INCORRECTO, 'T', '#2e4a6a'),
             (f'? {rev.NO_SE}  (N)', rev.NO_SE, 'N', '#6a5a2e'),
             ('Borrar marca  (Supr)', '', 'Delete', '#3a3a44'),
         ]
@@ -363,10 +393,15 @@ class VentanaComparacion(QWidget):
         en_planilla = self._filtro_planilla.currentText()
         en_detector = self._filtro_detector.currentText()
         cond_revision = _FILTROS_REVISION[self._filtro_revision.currentIndex()][1]
+        dura_mas_de = self._filtro_duracion.value()
 
         def pasa(c):
             if sesion != 'Todas' and c.sesion != sesion:
                 return False
+            if dura_mas_de > 0:
+                dur = c.duracion_para_filtrar
+                if dur is None or dur <= dura_mas_de:
+                    return False
             if not cond_revision(self._revision.veredicto(c.sesion, c.t_s),
                                  self._en_zona(c)):
                 return False
@@ -396,7 +431,7 @@ class VentanaComparacion(QWidget):
                 c.estado, c.sesion, _mmss(c.t_s),
                 c.tipo_planilla or '—', c.tipo_detectado or '—',
                 '',     # Revisión: lo completa _pintar_revision
-                f'{c.duracion_ms:.1f} ms' if c.duracion_ms else '—',
+                _texto_duracion(c),
                 f'{c.f0_khz:.1f} kHz' if c.f0_khz else '—',
                 f'{c.snr_db:.1f} dB' if c.snr_db else '—',
                 c.motivo or '—',

@@ -42,8 +42,10 @@ ZONAS_RUIDO_KHZ = ((40.0, 44.0), (64.0, 66.0))
 # Veredictos posibles, tal como se escriben en el Excel.
 ES_LLAMADA = 'Es llamada'
 ES_RUIDO = 'Es ruido'
+# Es una llamada, pero el tipo que le puso el detector está mal.
+TIPO_INCORRECTO = 'Tipo incorrecto'
 NO_SE = 'No sé'
-VEREDICTOS = (ES_LLAMADA, ES_RUIDO, NO_SE)
+VEREDICTOS = (ES_LLAMADA, ES_RUIDO, TIPO_INCORRECTO, NO_SE)
 
 TOL_S = 0.05
 
@@ -155,7 +157,8 @@ class Revision:
         ws.append(COLUMNAS)
         todas = sorted((f for v in self._filas.values() for f in v),
                        key=lambda f: (f['Sesión'], f['Inicio (s)']))
-        colores = {ES_LLAMADA: 'E2EFDA', ES_RUIDO: 'FCE4D6', NO_SE: 'FFF2CC'}
+        colores = {ES_LLAMADA: 'E2EFDA', ES_RUIDO: 'FCE4D6',
+                   TIPO_INCORRECTO: 'DDEBF7', NO_SE: 'FFF2CC'}
         for f in todas:
             ws.append([f.get(c, '') for c in COLUMNAS])
             relleno = colores.get(f.get('Veredicto'))
